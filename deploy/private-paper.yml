@@ -6,8 +6,8 @@ on:
       mode:
         description: Daily portfolio or research only
         type: choice
-        options: [daily, research]
-        default: daily
+        options: [preflight, daily, research]
+        default: preflight
   schedule:
     - cron: '15 2 * * 2-6'
     - cron: '15 15,17,19,21 * * 1-5'
@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   paper:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private == true
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == true && vars.ADVISOR_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -42,11 +42,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install and test pinned source
+          cache: pip
+          cache-dependency-path: advisor-source/requirements.txt
+      - name: Install pinned source
         working-directory: advisor-source
         run: |
           python -m pip install -r requirements.txt
-          python -m unittest discover -s tests -v
+          # Synthetic tests are run on the public source before approving its SHA.
       - name: Update private portfolio or research
         working-directory: advisor-source
         env:
@@ -58,12 +60,15 @@ jobs:
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MODE: ${{ inputs.mode }}
         run: |
-          if [[ "$MODE" == research || "$EVENT_SCHEDULE" == '15 15,17,19,21 * * 1-5' ]]; then
+          if [[ "$MODE" == preflight ]]; then
+            python -m advisor.run --check-sources
+          elif [[ "$MODE" == research || "$EVENT_SCHEDULE" == '15 15,17,19,21 * * 1-5' ]]; then
             python -m advisor.run --output ../private-state/output --research-only
           else
             python -m advisor.run --output ../private-state/output
           fi
       - name: Save only private output
+        if: inputs.mode != 'preflight'
         working-directory: private-state
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,7 +76,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           git config user.name 'financial-advisor[bot]'
           git config user.email 'financial-advisor[bot]@users.noreply.github.com'
-          for f in output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/research; do
+          for f in output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/research; do
             if [[ -e "$f" ]]; then git add -f -- "$f"; fi
           done
           if ! git diff --cached --quiet; then

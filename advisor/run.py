@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
 from .data import collect_cached
-from . import lab, context, dashboard, v3, intelligence, capital
+from . import lab, context, dashboard, v3, intelligence, capital, v4
 
 
 def atomic(path, content):
@@ -114,8 +114,12 @@ def main():
     parser.add_argument('--research-only',action='store_true',help='Collect context without settling or generating paper trades')
     parser.add_argument('--no-context',action='store_true',help='Daily portfolio only')
     parser.add_argument('--check-data',action='store_true',help='Read-only daily provider and alignment preflight; no portfolio writes')
+    parser.add_argument('--check-sources',action='store_true',help='Read-only provider connectivity probes')
     args=parser.parse_args()
-    if sum((args.research_only,args.no_context,args.check_data))>1: parser.error('Conflicting modes')
+    if sum((args.research_only,args.no_context,args.check_data,args.check_sources))>1: parser.error('Conflicting modes')
+    if args.check_sources:
+        print(json.dumps(v4.preflight(),allow_nan=False))
+        return
     if args.check_data:
         from .data import collect
         h,feed=collect()
