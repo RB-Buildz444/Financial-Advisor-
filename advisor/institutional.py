@@ -118,3 +118,23 @@ def federal_reserve(now):
                     'status':'official_publication_metadata_not_interpreted_statement'})
         except (OSError,ET.ParseError,ValueError): failed.append(url)
     return {'status':'partial' if failed else 'ok','events':rows,'failed_feeds':failed}
+
+
+def economic_calendar(now):
+    """Published release dates are schedules, not predictions or availability guarantees."""
+    key=os.environ.get('FRED_API_KEY')
+    if not key: return {'status':'not_configured','events':[]}
+    start=now.date(); end=start+timedelta(days=45)
+    events=[]; failed=[]
+    for rid,label in [(10,'Consumer Price Index'),(50,'Employment Situation'),(53,'Gross Domestic Product')]:
+        try:
+            raw=context.external('api.stlouisfed.org','/fred/release/dates',{'api_key':key,'file_type':'json',
+                'release_id':rid,'realtime_start':start.isoformat(),'realtime_end':'9999-12-31',
+                'include_release_dates_with_no_data':'true','sort_order':'asc','limit':100})
+            for row in raw.get('release_dates',[]):
+                day=row.get('date','')
+                if start.isoformat()<=day<=end.isoformat():
+                    events.append({'title':label,'date':day,'release_id':rid,'source_url':f'https://fred.stlouisfed.org/releases/calendar?rid={rid}',
+                        'status':'published_schedule_subject_to_change'})
+        except (RuntimeError,ValueError,KeyError,TypeError,OSError): failed.append(label)
+    return {'status':'partial' if failed else 'ok','events':sorted(events,key=lambda r:r['date']),'failed':failed}
