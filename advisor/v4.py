@@ -153,17 +153,54 @@ def forward(ledger,rows,history,now):
     return [{'family':k,'observations':len(v),'mean_excess':mean(v),'positive_fraction':sum(x>0 for x in v)/len(v),
              'status':'descriptive_overlapping_not_validated'} for k,v in sorted(by.items())]
 
+def followup(now,companies,rows):
+    """Fetch only a bounded set of newly discovered issuers, not the whole exchange."""
+    import os,time
+    from .market_intelligence import filing_rows
+    agent=os.environ.get('SEC_USER_AGENT')
+    if not agent: return {'status':'not_configured','companies':{}}
+    results={}
+    for row in [r for r in rows if r['outside_existing_universe']][:5]:
+        s=row['symbol']; cik=companies[s]['cik']
+        try:
+            time.sleep(.25)
+            raw=context.external('data.sec.gov',f'/submissions/CIK{int(cik):010d}.json',agent=agent)
+            filings=filing_rows(raw,cik,s,now)
+            results[s]={'status':'ok','issuer_cik':cik,'filings':filings[:20]}
+        except (RuntimeError,ValueError,KeyError,TypeError,OSError): results[s]={'status':'unavailable'}
+    return {'status':'partial' if any(r['status']!='ok' for r in results.values()) else 'ok','companies':results}
+
+def shared_exposure(state):
+    """Show common exposure without combining the independent accounts into one fund."""
+    if not state: return []
+    accounts=[('100',state['account'])]+[(k,v['account']) for k,v in state.get('capital_tiers',{}).get('accounts',{}).items()]
+    by=defaultdict(dict)
+    for name,a in accounts:
+        eq=engine.equity(a)
+        if eq<=0: continue
+        positions=a.get('positions') or ({a['asset']:a['holding']} if a.get('holding',0)>0 and a.get('asset') else {})
+        for sym,value in positions.items():
+            if value>0: by[sym][name]=value/eq
+    return [{'symbol':s,'account_weights':w,'account_count':len(w)} for s,w in sorted(by.items()) if len(w)>1]
+
 def enrich(output,snapshot,state,history,now):
     path=output/'v4_intelligence.json'
     ledger=json.loads(path.read_text()) if path.exists() else {'schema':1}
     if ledger.get('schema')!=1: raise ValueError('V4 ledger schema changed')
     source=context.cached('sec-directory',directory,now,output/'cache',7*86400)
     intel=snapshot.get('market_intelligence',{})
-    rows=opportunities(intel,source.get('data',{}).get('companies',{}),now)
+    companies=source.get('data',{}).get('companies',{})
+    rows=opportunities(intel,companies,now)
+    scan=context.cached('v4-candidate-filings',lambda t:followup(t,companies,rows),now,output/'cache',21600) if companies else {'status':'not_collected','data':{}}
+    details=scan.get('data',{}).get('companies',{})
+    for row in rows:
+        row['followup']=details.get(row['symbol'],{'status':'not_collected'})
+        facts=snapshot.get('fundamentals',{}).get('data',{}).get('companies',{}).get(row['symbol'],{}).get('facts',{})
+        row['financial_context']={k:v for k,v in facts.items() if k in ('NetIncomeLoss','Assets','EarningsPerShareDiluted')}
     reliability=forward(ledger,rows,history,now)
     latest={'status':'research_only','collected_at':now.isoformat(),'directory_status':source['status'],
             'opportunities':rows,'risk':risk(state,history),'calendar':calendar(intel,now),
-            'signal_history':reliability,'hypotheses':len(ledger.get('hypotheses',{})),
+            'signal_history':reliability,'shared_exposure':shared_exposure(state),'followup_status':scan['status'],'hypotheses':len(ledger.get('hypotheses',{})),
             'limitations':'Research priority, not probability or trade approval. No out-of-universe price history; sector mapping excludes ETF look-through.'}
     context.atomic_json(path,ledger)
     snapshot['v4']=latest

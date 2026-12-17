@@ -36,3 +36,9 @@ class V4Tests(unittest.TestCase):
     def test_calendar_excludes_past(self):
         intel={'scheduled_economic_events':[{'date':'2026-01-09','title':'past','source_url':URL},{'date':'2026-01-20','title':'future','source_url':URL}]}
         self.assertEqual([x['title'] for x in v4.calendar(intel,NOW)],['future'])
+
+    def test_shared_exposure(self):
+        a={'cash':20,'holding':80,'asset':'AAPL'}
+        b={'cash':300,'holding':200,'positions':{'AAPL':200}}
+        s={'account':a,'capital_tiers':{'accounts':{'500':{'account':b}}}}
+        self.assertEqual(v4.shared_exposure(s)[0]['account_weights'],{'100':.8,'500':.4})

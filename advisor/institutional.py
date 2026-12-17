@@ -9,8 +9,8 @@ from collections import defaultdict
 from . import context
 
 MANAGERS={'1067983':'Berkshire Hathaway','1350694':'Bridgewater Associates',
-          '1061768':'D. E. Shaw & Co.', '1037389':'Renaissance Technologies',
-          '1423053':'Citadel Advisors', '1364742':'BlackRock', '102909':'Vanguard Group'}
+          '1009207':'D. E. Shaw & Co.', '1037389':'Renaissance Technologies',
+          '1423053':'Citadel Advisors', '2012383':'BlackRock', '2100119':'Vanguard Capital Management'}
 FED_FEEDS=('https://www.federalreserve.gov/feeds/press_all.xml','https://www.federalreserve.gov/feeds/speeches.xml')
 def xml(url, agent, limit=12_000_000):
     u=urlsplit(url)

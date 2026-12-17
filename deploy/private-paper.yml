@@ -76,7 +76,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           git config user.name 'financial-advisor[bot]'
           git config user.email 'financial-advisor[bot]@users.noreply.github.com'
-          for f in output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/research; do
+          for f in output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/research output/cache/sec-directory.json output/cache/v4-candidate-filings.json output/cache/public-filings.json output/cache/institutional-holdings.json output/cache/government-awards.json output/cache/official-corporate-links.json output/cache/federal-reserve-publications.json; do
             if [[ -e "$f" ]]; then git add -f -- "$f"; fi
           done
           if ! git diff --cached --quiet; then
