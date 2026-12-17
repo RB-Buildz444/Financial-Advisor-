@@ -5,7 +5,7 @@ from urllib.error import HTTPError, URLError
 from pathlib import PurePosixPath
 import hashlib, json, math, os, re, time
 from xml.etree import ElementTree as ET
-from . import context, influence_analysis
+from . import context, influence_analysis, institutional, intelligence_experiments
 
 FORMS = {'3','4','5','3/A','4/A','5/A','8-K','8-K/A','DEF 14A','SC 13D','SC 13G','SC 13D/A','SC 13G/A','13D','13G','13D/A','13G/A'}
 HORIZONS=(1,5,30,90)
@@ -215,7 +215,8 @@ def enrich(output,snapshot,now,history=None):
         key=row['id']+':'+row['symbol']
         old=ledger['filings'].get(key)
         if old and old.get('detail_status')=='parsed': continue
-        ledger['filings'][key]={**row,'first_seen_at':old['first_seen_at'] if old else now.isoformat()}
+        ledger['filings'][key]={**row,'first_seen_at':old['first_seen_at'] if old else now.isoformat(),
+            'detail_seen_at':now.isoformat() if row.get('detail_status')=='parsed' else None}
     awards=ledger.setdefault('government_awards',{})
     for row in government.get('data',{}).get('awards',[]):
         version=hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
@@ -225,11 +226,35 @@ def enrich(output,snapshot,now,history=None):
         for row in impact_observations(list(ledger['filings'].values()),history):
             key=f"{row['filing_id']}:{row['symbol']}:{row['sessions']}"
             observed.setdefault(key,row)
-    context.atomic_json(path,ledger)
     network=graph(list(ledger['filings'].values()))
     snapshot['market_intelligence']={'status':source['status'],'collected_at':source['collected_at'],
         'filing_count':len(ledger['filings']),**network,'impact_observations':list(ledger.get('impact',{}).values()),'government_award_observations':list(awards.values()),'trade_eligible':False}
     snapshot['market_intelligence']['analytics']=influence_analysis.analyze(
         list(ledger['filings'].values()),network,list(ledger.get('impact',{}).values()),
         snapshot.get('news',{}).get('data',{}).get('articles',[]),now)
+    holdings=context.cached('institutional-holdings',institutional.collect,now,output/'cache',86400)
+    policy=context.cached('federal-reserve-publications',institutional.federal_reserve,now,output/'cache',21600)
+    snapshot['institutional_holdings']=holdings
+    snapshot['official_policy']=policy
+    reports=ledger.setdefault('institutional_reports',{})
+    for row in holdings.get('data',{}).get('reports',[]):
+        key=row['manager_cik']+':'+row['accession']
+        if key not in reports: reports[key]={**row,'first_seen_at':now.isoformat()}
+        elif row.get('amendment_present'): reports[key]['amendment_present']=True
+    official=ledger.setdefault('official_policy',{})
+    for row in policy.get('data',{}).get('events',[]):
+        official.setdefault(row['source_url'],{**row,'first_seen_at':now.isoformat()})
+    # Only the latest report for each manager and period is used, with amendments flagged.
+    latest={}
+    for row in reports.values():
+        key=(row['manager_cik'],row['period'])
+        if key not in latest or row['published_at']>latest[key]['published_at']: latest[key]=row
+    changes=institutional.changes(list(latest.values()))
+    reviewed=intelligence_experiments.evidence(output,now)
+    intel=snapshot['market_intelligence']
+    intel.update(institutional_changes=changes,official_publications=list(official.values()),
+        reviewed_evidence=reviewed,words_vs_actions=intelligence_experiments.compare_words(reviewed,network['capital_events']),
+        opportunity_candidates=intelligence_experiments.discover(network,changes,reviewed,set(context.STOCKS)),
+        event_experiment=intelligence_experiments.advance(ledger,history,now))
+    context.atomic_json(path,ledger)
     return snapshot
