@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 from datetime import datetime,timezone
-from advisor import v10,v8,v9,engine,data
+from advisor import v10,v8,v9,engine,data,financial_accuracy as fa
 from validation_v8 import file_hash
 
 PRICES='0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba'
@@ -38,11 +38,26 @@ def load_market(root,end='2025-12-31'):
         elif reader.fieldnames:
             # Refuse an unrecognized nonempty exclusion file rather than guess identities.
             if any(True for _ in reader): raise ValueError('Unknown recycled ticker schema')
-    df=pd.read_parquet(root/'prices.parquet',columns=['date','ticker','open','close','volume','adj_close','source'])
+    df=pd.read_parquet(root/'prices.parquet',columns=['date','ticker','open','close','volume','adj_close','source','dividends','stock_splits'])
     df['date']=pd.to_datetime(df.date).dt.tz_localize(None).dt.normalize()
     df=df[df.date.isin(days)&df.ticker.isin(set(membership)|set(data.SYMBOLS))].copy()
     if df.duplicated(['date','ticker']).any(): raise ValueError('Duplicate prices')
     df['o']=df.open*df.adj_close/df.close
+    actions=df[(df.dividends.fillna(0)!=0)|(df.stock_splits.fillna(0)!=0)]
+    # Corporate action rows with valid raw OHLC are checked on the same adjusted-unit basis.
+    action_checked=0
+    for row in actions.itertuples(index=False):
+        if all(fa.math.isfinite(float(x)) and float(x)>0 for x in (row.open,row.close,row.adj_close)):
+            fa.price_row(float(row.open),float(row.close),float(row.adj_close),
+                float(row.dividends) if pd.notna(row.dividends) else 0.,
+                float(row.stock_splits) if pd.notna(row.stock_splits) else 0.)
+            action_checked+=1
+    # Record suspicious returns, do not silently delete days or change execution history.
+    ordered=df.sort_values(['ticker','date'])
+    ratio=ordered.groupby('ticker').adj_close.pct_change(fill_method=None)
+    abnormal=ordered.loc[(ratio.abs()>.50)&np.isfinite(ratio),['ticker','date']]
+    flagged_prices=int(len(abnormal))
+
     df['liq']=df.close*df.volume
     df['trade']=(~df.source.astype(str).str.contains('carried',case=False,na=False)) & (df.open>0)&(df.close>0)&(df.adj_close>0)&(df.volume>0)
     # Explicit source halt list takes precedence over observed price rows.
@@ -80,6 +95,8 @@ def load_market(root,end='2025-12-31'):
         former_labels=sum(all(b is not None and b<=dates[-1] for _,b in spans) for spans in membership.values()),
         member_count_first=len(market.members(0)),member_count_last=len(market.members(len(dates)-1)),
         explicit_settlements=len(settlements),cash_rate_observations=len(rates),
+        corporate_action_rows=int(len(actions)),corporate_action_rows_checked=action_checked,
+        large_adjusted_price_moves=flagged_prices,corporate_actions_independently_verified=False,
         exit_gap_metadata_rows=len(pd.read_csv(root/'exit_gaps.csv')),survivorship_bias_resolved=False,
         limitations='Adjusted-unit reinvestment proxy, no actual quotes, published membership dates assumed observable, unresolved exits not fabricated.')
 
@@ -102,16 +119,19 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument('--root',type=Path,required=True); p.add_argument('--output',type=Path,required=True)
     p.add_argument('--remote',action='store_true'); p.add_argument('--quick',action='store_true')
+    p.add_argument('--audit',type=Path)
     a=p.parse_args()
+    if not a.quick:
+        raise ValueError('Full tournament disabled until independent market data and accuracy review are approved')
     m,coverage=load_market(a.root)
     # Full 1,008 V8 cases already archived; V10 executes new cases only.
     start=v10.WARMUP; stop=len(m.days)
     if a.quick: start=max(start,stop-378)
     identity={'engine':{s:file_hash(Path(__file__).parent/s) for s in
-        ('advisor/v10.py','advisor/v7.py','advisor/engine.py','advisor/v3.py','validation_v10.py')},
+        ('advisor/v10.py','advisor/v7.py','advisor/engine.py','advisor/v3.py','advisor/financial_accuracy.py','validation_v10.py')},
         'inputs':{s:file_hash(a.root/s) for s in ('prices.parquet','membership_intervals.parquet','recycled_tickers.csv','no_trade_days.csv','exit_gaps.csv','rates.csv','settlements.json') if (a.root/s).exists()},
-        'start':start,'stop':stop,'quick':a.quick,'schema':1}
-    path=a.output.with_name('checkpoint.json')
+        'start':start,'stop':stop,'quick':a.quick,'schema':2,'financial_accuracy':fa.VERSION}
+    path=a.output.with_name('checkpoint-v10.1.json')
     archive=Archive(identity) if a.remote else None
     if archive: v9.recover(path,archive)
     doc=json.loads(path.read_text()) if path.exists() else {'version':v8.VERSION,'identity':identity,'rows':{},'checksum':v8.digest({})}
@@ -123,6 +143,8 @@ def main():
         if key in rows:
             print('Restored',key,flush=True); return
         rows[key]=fn()
+        if key!='walk_forward' and not rows[key].get('accounting',{}).get('ledger_status')=='reconciled':
+            raise fa.FinancialError('Unreconciled case cannot enter research archive')
         doc['checksum']=v8.digest(rows); v8.atomic_json(path,doc); progress('V10 completed '+key)
     specs=v10.BASE+v10.evolve()
     if a.quick: specs=v10.BASE
@@ -141,13 +163,15 @@ def main():
         control=f"{row['capital']}:{row['cost_rate']}:{v10.Spec('spy_hold').id}"
         if control in rows: evaluations[key]=v10.critic(row,rows[control])
     # Keep the old tournament separate; comparable execution requires same engine/data.
-    result=dict(coverage=coverage,identity=identity,experiments=rows,evaluations=evaluations,
+    audit=json.loads(a.audit.read_text()) if a.audit and a.audit.exists() else None
+    release=fa.release_gate(audit,[row for key,row in rows.items() if key!='walk_forward'])
+    result=dict(financial_release=release,invalidated_revisions=fa.INVALID_REVISIONS,coverage=coverage,identity=identity,experiments=rows,evaluations=evaluations,
         unrestricted_spy_return=float(m.columns['SPY'][1][stop-1]/m.columns['SPY'][0][start]-1),
         prior_tournament={'version':'V8','simulations':1008,'run_id':50115527983,'reused_as_prior_evidence':True},
-        promotion_authorized=False,holdout='prospective_only',status='diagnostic_only')
+        promotion_authorized=False,holdout='prospective_only',status='diagnostic_only_unverified_market_data')
     v8.atomic_json(a.output,result)
     if archive:
         report_identity=dict(identity,record_type='summary')
         Archive(report_identity).put({'version':v8.VERSION,'identity':report_identity,'rows':{'summary':result},'checksum':v8.digest({'summary':result})})
-    print('V10 result',json.dumps({'cases':len(rows),'coverage':coverage,'folds':len(rows['walk_forward']['folds'])},allow_nan=False),flush=True)
+    print('V10 result',json.dumps({'cases':len(rows),'coverage':coverage,'folds':len(rows['walk_forward']['folds']),'financial_release':release,'balances':{k:round(v['balance'],4) for k,v in rows.items() if k!='walk_forward'}},allow_nan=False),flush=True)
 if __name__=='__main__': main()

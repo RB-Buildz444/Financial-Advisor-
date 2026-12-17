@@ -5,7 +5,7 @@ from functools import lru_cache
 from statistics import mean, stdev
 import math
 import random
-from . import engine as e, v7, v8
+from . import engine as e, v7, v8, financial_accuracy as fa
 
 NAN=float('nan')
 WARMUP=201
@@ -134,7 +134,7 @@ def simulate(m,spec,start,stop,capital=100.,cost=.0015,delay=1,shock=None,trace=
     if not WARMUP<=start<stop<=len(m.days) or not 0<capital or not 0<=cost<.05 or delay not in (1,2,3):
         raise ValueError('Invalid replay configuration')
     if shock is not None: m=shocked(m,*shock)
-    a=v7.new_account(capital); risk=v7.new_risk()
+    a=v7.new_account(capital); risk=v7.new_risk(); shadow=fa.Shadow(capital)
     units={}; marks={}; pending=(); cap=0.; last=-10000; previous=capital
     fills=0; costs=0.; interest=0.; stale_days=0; settled=0; blocked=0; exits=0
     exposed=0; returns=[]; regimes={}; peak_day=start; recovery=0; longest=0; max_stale=0.
@@ -144,11 +144,13 @@ def simulate(m,spec,start,stop,capital=100.,cost=.0015,delay=1,shock=None,trace=
     def mark():
         a['holding']=sum(units[s]*marks[s] for s in units)
         e.mark(a)
+        shadow.verify(a['cash'],units,marks,costs)
     for i in range(start,stop):
         # Cash accrues over actual calendar days; observation is lagged.
         dt=(date.fromisoformat(m.days[i])-date.fromisoformat(m.days[i-1])).days
         earned=a['cash']*((1+m.interest(i))**(dt/365)-1)
         a['cash']+=earned; interest+=earned
+        shadow.accrue(m.interest(i),dt)
         j=i-delay
         signal=m.regime(j) if j>=200 else {'regime':'warmup','vol':1.}
         mark()
@@ -162,9 +164,12 @@ def simulate(m,spec,start,stop,capital=100.,cost=.0015,delay=1,shock=None,trace=
         cap=next_cap
         for s in list(units):
             if (m.days[i],s) in m.settlements:
-                a['cash']+=units.pop(s)*marks.pop(s)*m.settlements[(m.days[i],s)]
+                ratio=m.settlements[(m.days[i],s)]
+                a['cash']+=units.pop(s)*marks.pop(s)*ratio
+                shadow.settle(s,ratio)
                 settled+=1; continue
-            if m.traded(s,i): marks[s]=price(s,i,0)
+            if m.traded(s,i):
+                marks[s]=price(s,i,0); shadow.mark(s,marks[s],m.days[i])
         mark()
         if a['halted']: cap=0.; pending=()
         if cap==0: desired={}
@@ -187,13 +192,18 @@ def simulate(m,spec,start,stop,capital=100.,cost=.0015,delay=1,shock=None,trace=
             if dollars<0:
                 gross=min(gross,units[s]*p)
                 units[s]-=gross/p; a['cash']+=gross*(1-fee_rate)
+                signed=-gross
                 if units[s]*p<1e-8: units.pop(s); marks.pop(s)
             else:
                 gross=min(gross,max(0.,a['cash'])/(1+fee_rate))
                 if gross<1e-8:return
                 units[s]=units.get(s,0.)+gross/p; marks[s]=p
+                a['cash']-=gross*(1+fee_rate)  # V10.1: debit purchase and fee
+                signed=gross
                 seen.add(s)
             fills+=1; costs+=gross*fee_rate
+            shadow.fill(s,signed,p,gross*fee_rate)
+            shadow.verify(a['cash'],units,marks,costs)
         for s in sorted(list(units)):
             current=units[s]*marks[s]
             delta=budget*desired.get(s,0.)-current
@@ -213,7 +223,8 @@ def simulate(m,spec,start,stop,capital=100.,cost=.0015,delay=1,shock=None,trace=
                 before=a['cash']; trade(s,delta); remaining=max(0.,remaining-(before-a['cash']))
         stale=0.
         for s in units:
-            if m.traded(s,i): marks[s]=price(s,i,1)
+            if m.traded(s,i):
+                marks[s]=price(s,i,1); shadow.mark(s,marks[s],m.days[i])
             else: stale+=units[s]*marks[s]
         if stale>0: stale_days+=1; max_stale=max(max_stale,stale)
         mark(); value=e.equity(a)
@@ -238,11 +249,18 @@ def simulate(m,spec,start,stop,capital=100.,cost=.0015,delay=1,shock=None,trace=
         max_underwater_sessions=max(longest,recovery),regimes=regimes,
         sharpe_zero_rf=mean(returns)/sigma*math.sqrt(252) if sigma>1e-12 else None,
         stress=shock,delay=delay,cost_rate=cost,promotion_authorized=False)
+    result['accounting']=shadow.report()
+    result['financial_status']=fa.row_gate(result)
+    if spec.kind.startswith('spy'):
+        result['spy_hindsight_upper_bound']=fa.daily_bound(m,start,stop,capital)
+        if value>result['spy_hindsight_upper_bound']*(1+1e-9):
+            raise fa.FinancialError('SPY/cash strategy exceeds frictionless hindsight bound')
     if trace: result['daily_returns']=returns
     return result
 
 def critic(row,baseline):
     reasons=[]
+    if fa.row_gate(row)!='reconciled_diagnostic': reasons.append(fa.row_gate(row))
     if row['unresolved_positions']: reasons.append('unresolved_security_exit')
     if row['halted']: reasons.append('hard_risk_halt')
     if row['return_']<=baseline['return_']: reasons.append('does_not_beat_matched_control')
@@ -275,7 +293,7 @@ def walk_forward(m,start,stop,capital=100.,cost=.0015):
     # Freeze candidates per fold; select on preceding 252 sessions only.
     for split in range(start+252,stop-125,126):
         train=[(simulate(m,s,split-252,split,capital,cost),s) for s in candidates]
-        good=[(r,s) for r,s in train if not r['unresolved_positions'] and not r['halted']]
+        good=[(r,s) for r,s in train if fa.row_gate(r)=='reconciled_diagnostic' and not r['halted']]
         if not good: chosen=Spec('cash')
         else: chosen=max(good,key=lambda x:(x[0]['return_']-x[0]['drawdown'],x[1].id))[1]
         a=simulate(m,chosen,split,split+126,capital,cost,trace=True)

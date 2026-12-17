@@ -2,13 +2,13 @@ name: V10 point-in-time public research
 on:
   push:
     branches: [main]
-    paths: ['advisor/v10.py','validation_v10.py','audit_v10.py','tests/test_v10.py','.github/workflows/v10-validation.yml']
+    paths: ['advisor/v10.py','validation_v10.py','audit_v10.py','tests/test_v10.py','tests/test_financial_accuracy.py','advisor/financial_accuracy.py','.github/workflows/v10-validation.yml']
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [quick, full]
-        default: full
+        options: [quick]
+        default: quick
 permissions:
   contents: read
 concurrency:
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s tests -p 'test_v10.py' -v
+      - run: python -m unittest discover -s tests -p 'test_v10.py' -v && python -m unittest discover -s tests -p 'test_financial_accuracy.py' -v
   replay:
     needs: smoke
     if: github.event.repository.private == false
@@ -78,7 +78,7 @@ jobs:
         with:
           name: v10-research
           path: |
-            ${{ runner.temp }}/v10/checkpoint.json
+            ${{ runner.temp }}/v10/checkpoint-v10.1.json
             ${{ runner.temp }}/v10/report.json
           if-no-files-found: warn
           overwrite: true

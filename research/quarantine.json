@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "version": "10.1",
+  "invalidated": [
+    {
+      "revision": "cb429f52d5dce8bda0d5ae843b47cb1ae90e34a1",
+      "run_id": 50121258885,
+      "archives": [
+        "135c15d211a8cc8e865818b0724cd73d389297e73f5347c25605f18be64a941b",
+        "fce033549a722c05b3d16f3205d9be32c2c393f043cfb458e4e78822c23beda4"
+      ],
+      "reason": "V10 buy transaction credited units without debiting cash or purchase fees",
+      "allowed_use": "audit only",
+      "eligible_for_learning": false,
+      "promotion_authorized": false
+    }
+  ]
+}
