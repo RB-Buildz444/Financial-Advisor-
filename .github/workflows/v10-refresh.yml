@@ -1,0 +1,31 @@
+name: V10 public forward observation
+on:
+  schedule:
+    - cron: '20 2 * * 2-6'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v10-public-forward
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pandas pyarrow pandas-market-calendars
+      - name: Capture fresh public observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -u -m refresh_v10 --output "$RUNNER_TEMP/v10/observations.json" --remote
+      - if: always()
+        run: test ! -f output/state.json
