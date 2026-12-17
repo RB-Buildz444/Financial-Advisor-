@@ -44,13 +44,13 @@ def analysts(snapshot,state=None):
         'literature':source('literature'),
     }
 
-def enrich(output,snapshot,state=None,now=None,slow=True):
+def enrich(output,snapshot,state=None,now=None,slow=True,history=None):
     from datetime import datetime,timezone
     now=now or datetime.now(timezone.utc)
     if slow:
         snapshot['literature']=context.cached('literature',literature,now,output/'cache',7*86400)
     snapshot['analysts']=analysts(snapshot,state)
-    market_intelligence.enrich(output,snapshot,now)
+    market_intelligence.enrich(output,snapshot,now,history)
     context.atomic_json(output/'research_latest.json',snapshot)
     context.atomic_json(output/'research'/(now.strftime('%Y-%m-%dT%H%M%SZ')+'-analysts.json'),snapshot)
     return snapshot
