@@ -2,7 +2,7 @@ name: V11 public legal intelligence
 on:
   push:
     branches: [main]
-    paths: ['advisor/v11.py','collect_v11.py','tests/test_v11.py','.github/workflows/v11-intelligence.yml']
+    paths: ['advisor/v11.py','advisor/v11_expand.py','collect_v11.py','tests/test_v11.py','tests/test_v11_expand.py','research/v11-relationships.json','.github/workflows/v11-intelligence.yml']
   workflow_dispatch:
   schedule:
     - cron: '35 22 * * 1-5'
@@ -23,12 +23,12 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s tests -p 'test_v11.py' -v
+      - run: python -m unittest discover -s tests -p 'test_v11*.py' -v
   collect:
     needs: test
     if: github.event.repository.private == false && github.repository == 'RB-Buildz444/Financial-Advisor-'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -38,12 +38,25 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/market-prices.parquet
+          key: v8-prices-0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba
+      - name: Optional pinned historical prices
+        run: |
+          if ! test -f /tmp/market-prices.parquet; then
+            curl -fsSL --retry 1 --max-time 120 https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet -o /tmp/market-prices.parquet.tmp && mv /tmp/market-prices.parquet.tmp /tmp/market-prices.parquet || true
+          fi
+          python -m pip install pandas pyarrow || true
       - name: Bounded public collection
         env:
           GH_TOKEN: ${{ github.token }}
           COURTLISTENER_API_TOKEN: ${{ secrets.COURTLISTENER_API_TOKEN }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-        run: python -u -m collect_v11 --output "$RUNNER_TEMP/v11/report.json" --remote
+        run: |
+          args=()
+          if test -f /tmp/market-prices.parquet; then args+=(--pinned-history /tmp/market-prices.parquet); fi
+          python -u -m collect_v11 --output "$RUNNER_TEMP/v11/report.json" --remote --relationships research/v11-relationships.json "${args[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

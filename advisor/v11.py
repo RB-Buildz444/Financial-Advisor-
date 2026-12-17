@@ -14,7 +14,7 @@ COMPANIES={'AAPL':('Apple Inc','Apple Incorporated'),'MSFT':('Microsoft Corporat
  'WMT':('Walmart','Wal-Mart Stores'),'XOM':('ExxonMobil','Exxon Mobil')}
 SECTORS={'AAPL':'XLK','MSFT':'XLK','NVDA':'XLK','JPM':'XLF','WMT':'XLP','XOM':'XLE'}
 HOSTS={'ftc':'www.ftc.gov','doj':'www.justice.gov','sec':'www.sec.gov',
- 'federal_register':'www.federalregister.gov','fda':'api.fda.gov','courtlistener':'www.courtlistener.com'}
+ 'federal_register':'www.federalregister.gov','fda':'api.fda.gov','courtlistener':'www.courtlistener.com','sec_data':'data.sec.gov'}
 TOPICS={'antitrust':r'antitrust|anticompetitive|anti-competitive|monopoli[sz]',
  'merger':r'\bmerger\b|acquisition','patent':r'\bpatent\b|intellectual property|section 337',
  'bankruptcy':r'bankruptcy|chapter 11|liquidation','class_action':r'class.action',
@@ -54,8 +54,16 @@ def plain(s,limit=500):
     p=Text();p.feed(str(s or '')[:20000]);return ' '.join(' '.join(p.parts).split())[:limit]
 def norm(s):return ' '.join(re.findall(r'[a-z0-9]+',s.lower()))
 def matches(text):
-    n=' '+norm(text)+' '
-    return sorted(s for s,aliases in COMPANIES.items() if any(' '+norm(a)+' ' in n for a in aliases))
+    n=norm(text).split()
+    # Cache only within an unchanged registry; configuration clears this cache.
+    if not getattr(matches,'index',None) or matches.size!=len(COMPANIES):
+        index=defaultdict(list)
+        for s,aliases in COMPANIES.items():
+            for alias in aliases:
+                words=tuple(norm(alias).split())
+                if words:index[words[0]].append((words,s))
+        matches.index=index;matches.size=len(COMPANIES)
+    return sorted({s for i,w in enumerate(n) for a,s in matches.index.get(w,()) if tuple(n[i:i+len(a)])==a})
 def safe_url(source,url):
     u=urlsplit(url)
     if u.scheme!='https' or u.hostname!=HOSTS[source] or u.username or u.password or u.port not in (None,443):

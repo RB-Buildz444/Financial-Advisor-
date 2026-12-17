@@ -5,7 +5,7 @@ from datetime import datetime,timezone,timedelta
 from urllib.request import Request,HTTPRedirectHandler,build_opener
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from advisor import v11,v8,v9
+from advisor import v11,v8,v9,v11_expand as expand
 from validation_v10 import Archive as BaseArchive
 
 FEEDS={'ftc':'https://www.ftc.gov/feeds/press-release.xml',
@@ -14,14 +14,14 @@ FEEDS={'ftc':'https://www.ftc.gov/feeds/press-release.xml',
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kw):return None
 class Fetch:
-    def __init__(self,budget=24):self.remaining=budget;self.requests=0
+    def __init__(self,budget=32):self.remaining=budget;self.requests=0
     def get(self,url,source,headers=None):
         v11.safe_url(source,url)
         for attempt in range(2):
             if self.remaining<=0:raise RuntimeError('request budget exhausted')
             self.remaining-=1;self.requests+=1
             try:
-                agent=os.environ.get('SEC_USER_AGENT') if source=='sec' else 'FinancialAdvisorResearch/11'
+                agent=os.environ.get('SEC_USER_AGENT') if source in ('sec','sec_data') else 'FinancialAdvisorResearch/11'
                 req=Request(url,headers={'User-Agent':agent or 'FinancialAdvisorResearch/11','Accept':'application/json, application/rss+xml, application/xml, text/xml',**(headers or {})})
                 with build_opener(NoRedirect()).open(req,timeout=8) as resp:
                     raw=resp.read(2_000_001)
@@ -38,10 +38,15 @@ class Fetch:
     def json(self,url,source,headers=None):return json.loads(self.get(url,source,headers))
 def collect(now,f):
     rows=[];health={}
+    issuers=expand.configure_registry(f,health,bool(os.environ.get('SEC_USER_AGENT')))
+    matches=getattr(v11.matches,'index',None)
+    if matches is not None:v11.matches.index=None
+    f.issuers=issuers
     def run(name,fn):
         try:
-            rr,n,bad=fn();rows.extend(rr)
+            result=fn();rr,n,bad=result[:3];rows.extend(rr)
             health[name]=dict(status='partial_parse' if bad else 'ok_bounded' if n else 'empty_response',received=n,retained=len(rr),invalid=bad)
+            if len(result)>3:health[name].update(result[3])
         except Exception as e:health[name]=dict(status='unavailable',error_type=type(e).__name__,http_status=getattr(e,'code',None))
     for s,u in FEEDS.items():
         if s=='sec' and not os.environ.get('SEC_USER_AGENT'):
@@ -52,13 +57,31 @@ def collect(now,f):
     for kind in ('food','drug','device'):
         u='https://api.fda.gov/'+kind+'/enforcement.json?'+urlencode({'search':'report_date:['+(now.date()-timedelta(days=21)).strftime('%Y%m%d')+' TO '+now.date().strftime('%Y%m%d')+']','limit':100,'sort':'report_date:desc'})
         run('fda_'+kind,lambda u=u,k=kind:v11.recalls(f.json(u,'fda'),now,k))
+    for name,agencies in expand.AGENCIES.items():
+        url=expand.federal_url(now.date()-timedelta(days=7),now.date(),agency=agencies)
+        run('agency_'+name,lambda url=url:expand.federal_batch(f,url,now))
+    start,end,term=expand.backfill_window(now)
+    def historical():
+        rr,n,bad,meta=expand.federal_batch(f,expand.federal_url(start,end,term=term),now)
+        for r in rr:r['collection_mode']='historical_backfill'
+        return rr,n,bad,dict(meta,start=start.isoformat(),end=end.isoformat(),topic=term)
+    run('historical_federal_register',historical)
     token=os.environ.get('COURTLISTENER_API_TOKEN')
     if token:
-        symbols=sorted(v11.COMPANIES)
-        for i in range(2):
-            s=symbols[(now.weekday()*2+i)%len(symbols)]
+        for s in expand.rotating_symbols(issuers,now)+expand.discovery_symbols(issuers,now):
             u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':'"'+v11.COMPANIES[s][0]+'"','type':'r','order_by':'dateFiled desc'})
             run('courtlistener_'+s,lambda u=u:v11.court(f.json(u,'courtlistener',{'Authorization':'Token '+token}),now))
+        u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':term,'type':'o','court':'scotus','order_by':'dateFiled desc'})
+        run('supreme_court',lambda:expand.opinion_rows(f.json(u,'courtlistener',{'Authorization':'Token '+token}),now))
+        s=expand.rotating_symbols(issuers,now)[0]
+        query='"'+v11.COMPANIES[s][0]+'" filedAfter:'+start.isoformat()+' filedBefore:'+(end+timedelta(days=1)).isoformat()
+        u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':query,'type':'r','order_by':'dateFiled desc'})
+        def historic_court():
+            rr,n,bad=v11.court(f.json(u,'courtlistener',{'Authorization':'Token '+token}),now)
+            rr=[r for r in rr if r.get('published_date') and start.isoformat()<=r['published_date']<=end.isoformat()]
+            for r in rr:r['collection_mode']='historical_backfill'
+            return rr,n,bad,{'start':start.isoformat(),'end':end.isoformat(),'symbol':s,'bounded_first_page':True}
+        run('historical_court',historic_court)
     else:health['courtlistener']={'status':'not_configured','reason':'COURTLISTENER_API_TOKEN required by this adapter'}
     return rows,health
 class Archive(BaseArchive):
@@ -76,7 +99,7 @@ def load(key,remote,folder):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--output',type=Path,required=True);p.add_argument('--remote',action='store_true')
-    p.add_argument('--context',type=Path);p.add_argument('--relationships',type=Path);p.add_argument('--history',type=Path)
+    p.add_argument('--context',type=Path);p.add_argument('--relationships',type=Path);p.add_argument('--history',type=Path);p.add_argument('--pinned-history',type=Path)
     a=p.parse_args()
     if a.remote and os.environ.get('GITHUB_REPOSITORY')!='RB-Buildz444/Financial-Advisor-':raise ValueError('Public repository only')
     now=datetime.now(timezone.utc);month=now.strftime('%Y-%m');folder=a.output.parent
@@ -97,15 +120,29 @@ def main():
     for row in sorted(rows,key=lambda x:x['first_seen_at']):latest[row['id']]=row
     edges=v11.reviewed_edges(json.loads(a.relationships.read_text()),now) if a.relationships else []
     ctx=v11.context_rows(json.loads(a.context.read_text()),now) if a.context else []
-    history=json.loads(a.history.read_text()) if a.history else {}
+    live_ctx,ctx_health=expand.public_context(f,getattr(f,'issuers',{}),now)
+    ctx.extend(live_ctx)
+    health['corporate_context']=ctx_health
+    history={};price_status='not_configured'
+    if a.pinned_history:
+        try:
+            history=expand.history_from_pinned(a.pinned_history,{s for r in rows for s in r['direct_candidates']},now)
+            price_status='pinned_adjusted_history' if history.get('SPY') else 'pinned_history_missing_benchmark'
+        except Exception as e:price_status='unavailable_'+type(e).__name__
+    elif a.history:
+        history=json.loads(a.history.read_text());price_status='supplied_unverified'
+    assessments=[v11.assess(r,edges,ctx) for r in latest.values()]
+    impacts=[expand.impact(r,x) for r,x in zip(latest.values(),assessments)]
+    historical={r['revision']:expand.historical_study(r,history) for r in rows if r.get('collection_mode')=='historical_backfill' and history.get('SPY')}
+    tournament=expand.tournament(rows,history,now) if price_status=='pinned_adjusted_history' else {'status':'no_verified_price_history','promotion_authorized':False}
     report=dict(version=11,collected_at=now.isoformat(),sources=health,requests=f.requests,new_or_updated=new,
-      events=list(latest.values()),revisions=len(rows),assessments=sorted([v11.assess(r,edges,ctx) for r in latest.values()],key=lambda r:(-r['research_priority'],r['event_id'])),
+      events=list(latest.values()),revisions=len(rows),assessments=sorted(assessments,key=lambda r:(-r['research_priority'],r['event_id'])),
       **v11.summarize(rows,now),
       calendar=[dict(event_id=r['id'],date=r['upcoming_date'],status='source_reported_verify_before_use') for r in latest.values() if r['upcoming_date'] and r['upcoming_date']>=now.date().isoformat()],
       event_studies={r['revision']:v11.study(r,history) for r in rows},
-      market_history_status='supplied_unverified' if a.history else 'not_configured',
+      market_history_status=price_status,price_symbols=sorted(history),financial_impacts=impacts,historical_studies=historical,tournament=tournament,
       relationships_status='reviewed_input' if a.relationships else 'not_configured',
-      corporate_context_status='supplied' if a.context else 'not_configured',
+      corporate_context_status=ctx_health['status'],corporate_context=ctx,
       promotion_authorized=False,limitations=['bounded coverage, not complete dockets','research priority not a prediction','no calibrated impact scores','no automatic portfolio action'])
     v8.atomic_json(a.output,report)
     # Persist per-run health, without rewriting the first-seen event journal.
