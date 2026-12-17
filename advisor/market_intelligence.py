@@ -120,6 +120,46 @@ def collect(now):
             'filings':rows,'failed_symbols':errors,'deferred_xml':deferred,
             'note':'Bounded current-watchlist SEC research; Form 4 transaction date is not disclosure time.'}
 
+AWARD_NAMES={'AAPL':'Apple Inc','MSFT':'Microsoft Corporation','AMZN':'Amazon.com Inc',
+    'GOOGL':'Alphabet Inc','NVDA':'NVIDIA Corporation','JPM':'JPMorgan Chase & Co',
+    'WMT':'Walmart Inc','XOM':'Exxon Mobil Corporation'}
+
+def normalized_name(value):
+    return re.sub(r'[^a-z0-9]','',str(value or '').lower())
+
+def government_awards(now):
+    """Public contracts and grants, not a measurement of recent cash transfers."""
+    endpoint='https://api.usaspending.gov/api/v2/search/spending_by_award/'
+    fields=['Award ID','Recipient Name','Recipient UEI','Awarding Agency','Award Amount','Total Outlays',
+            'Start Date','Last Modified Date','generated_internal_id']
+    rows=[]; truncated=False; errors=[]
+    names={normalized_name(v):k for k,v in AWARD_NAMES.items()}
+    for codes in (['A','B','C','D'],['02','03','04','05']):
+        for page in range(1,3):
+            body={'filters':{'award_type_codes':codes,'recipient_search_text':list(AWARD_NAMES.values()),
+                'time_period':[{'start_date':(now.date()-timedelta(days=90)).isoformat(),'end_date':now.date().isoformat()}]},
+                'fields':fields,'page':page,'limit':100,'sort':'Award Amount','order':'desc'}
+            req=Request(endpoint,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Accept':'application/json',
+                'User-Agent':'Financial-Advisor research'},method='POST')
+            try:
+                with urlopen(req,timeout=20) as res: raw=json.load(res)
+            except (HTTPError,URLError,TimeoutError,OSError,ValueError):
+                errors.append(codes[0]); break
+            for x in raw.get('results',[]):
+                symbol=names.get(normalized_name(x.get('Recipient Name')))
+                key=x.get('generated_internal_id')
+                if not symbol or not key: continue
+                rows.append({'id':key,'symbol_candidate':symbol,'recipient':x.get('Recipient Name'),'uei':x.get('Recipient UEI'),
+                    'agency':x.get('Awarding Agency'),'award_amount_usd':x.get('Award Amount'),
+                    'total_outlays_usd':x.get('Total Outlays'),'start_date':x.get('Start Date'),
+                    'last_modified_date':x.get('Last Modified Date'),'source_url':'https://www.usaspending.gov/award/'+key,
+                    'identity_status':'legal_name_match_requires_uei_verification',
+                    'kind':'contract' if codes[0]=='A' else 'grant'})
+            if not raw.get('page_metadata',{}).get('hasNext'): break
+            if page==2: truncated=True
+    return {'status':'partial' if errors or truncated else 'ok','awards':rows,'truncated':truncated,'failed_categories':errors,
+        'note':'Award totals and cumulative outlays are different; changes are not new cash transfers. Name matches are candidates, not verified subsidiaries.'}
+
 def graph(filings):
     people={}; edges={}; flows=[]
     for row in filings:
@@ -166,6 +206,8 @@ def impact_observations(filings,history):
 def enrich(output,snapshot,now,history=None):
     source=context.cached('public-filings',collect,now,output/'cache',21600)
     snapshot['public_filings']=source
+    government=context.cached('government-awards',government_awards,now,output/'cache',86400)
+    snapshot['government_awards']=government
     path=output/'market_intelligence.json'
     ledger=json.loads(path.read_text()) if path.exists() else {'schema':1,'filings':{}}
     if ledger.get('schema')!=1: raise ValueError('Unknown intelligence schema')
@@ -174,6 +216,10 @@ def enrich(output,snapshot,now,history=None):
         old=ledger['filings'].get(key)
         if old and old.get('detail_status')=='parsed': continue
         ledger['filings'][key]={**row,'first_seen_at':old['first_seen_at'] if old else now.isoformat()}
+    awards=ledger.setdefault('government_awards',{})
+    for row in government.get('data',{}).get('awards',[]):
+        version=hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()
+        awards.setdefault(version,{**row,'first_seen_at':now.isoformat()})
     if history is not None:
         observed=ledger.setdefault('impact',{})
         for row in impact_observations(list(ledger['filings'].values()),history):
@@ -182,5 +228,5 @@ def enrich(output,snapshot,now,history=None):
     context.atomic_json(path,ledger)
     network=graph(list(ledger['filings'].values()))
     snapshot['market_intelligence']={'status':source['status'],'collected_at':source['collected_at'],
-        'filing_count':len(ledger['filings']),**network,'impact_observations':list(ledger.get('impact',{}).values()),'trade_eligible':False}
+        'filing_count':len(ledger['filings']),**network,'impact_observations':list(ledger.get('impact',{}).values()),'government_award_observations':list(awards.values()),'trade_eligible':False}
     return snapshot
