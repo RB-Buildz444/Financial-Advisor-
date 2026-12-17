@@ -256,7 +256,7 @@ def enrich(output,snapshot,now,history=None):
     intel=snapshot['market_intelligence']
     intel.update(institutional_changes=changes,official_publications=list(official.values()),
         reviewed_evidence=reviewed,scheduled_economic_events=calendar.get('data',{}).get('events',[]),
-        material_company_events=[{'symbol':r['symbol'],'published_at':r['published_at'],'items':r.get('items',[]),'source_url':r['source_url'],'status':'official_filing_metadata'} for r in ledger['filings'].values() if r['form'] in ('8-K','8-K/A')],
+        material_company_events=[{'symbol':r['symbol'],'published_at':r['published_at'],'items':r.get('items',[]),'source_url':r['source_url'],'status':'official_filing_metadata'} for r in ledger['filings'].values() if r.get('form') in ('8-K','8-K/A')],
         words_vs_actions=intelligence_experiments.compare_words(reviewed,network['capital_events']),
         opportunity_candidates=intelligence_experiments.discover(network,changes,reviewed,set(context.STOCKS)),
         event_experiment=intelligence_experiments.advance(ledger,history,now))
