@@ -5,7 +5,7 @@ from urllib.error import HTTPError, URLError
 from pathlib import PurePosixPath
 import hashlib, json, math, os, re, time
 from xml.etree import ElementTree as ET
-from . import context
+from . import context, influence_analysis
 
 FORMS = {'3','4','5','3/A','4/A','5/A','8-K','8-K/A','DEF 14A','SC 13D','SC 13G','SC 13D/A','SC 13G/A','13D','13G','13D/A','13G/A'}
 HORIZONS=(1,5,30,90)
@@ -229,4 +229,7 @@ def enrich(output,snapshot,now,history=None):
     network=graph(list(ledger['filings'].values()))
     snapshot['market_intelligence']={'status':source['status'],'collected_at':source['collected_at'],
         'filing_count':len(ledger['filings']),**network,'impact_observations':list(ledger.get('impact',{}).values()),'government_award_observations':list(awards.values()),'trade_eligible':False}
+    snapshot['market_intelligence']['analytics']=influence_analysis.analyze(
+        list(ledger['filings'].values()),network,list(ledger.get('impact',{}).values()),
+        snapshot.get('news',{}).get('data',{}).get('articles',[]),now)
     return snapshot
