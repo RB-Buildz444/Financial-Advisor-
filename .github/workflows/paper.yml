@@ -1,0 +1,38 @@
+name: Financial Advisor paper portfolio
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '15 2 * * 2-6'
+permissions:
+  contents: write
+concurrency:
+  group: financial-advisor-paper
+  cancel-in-progress: false
+jobs:
+  paper:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Update paper portfolio
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ALPACA_FEED: ${{ vars.ALPACA_FEED || 'iex' }}
+        run: python -m advisor.run
+      - name: Persist checkpoint and report
+        run: |
+          git config user.name 'financial-advisor[bot]'
+          git config user.email 'financial-advisor[bot]@users.noreply.github.com'
+          git add output/state.json output/latest.md
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update paper portfolio and research report'
+            git push
+          fi
+          cat output/latest.md >> "$GITHUB_STEP_SUMMARY"
