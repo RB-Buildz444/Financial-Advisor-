@@ -1,0 +1,164 @@
+name: V9 public research validation
+on:
+  push:
+    branches: [main]
+    paths: ['advisor/v9.py','validation_v9.py','audit_v9.py','tests/test_v9.py','.github/workflows/v9-validation.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [quick, full]
+        default: full
+permissions:
+  contents: read
+concurrency:
+  group: v9-public-research
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_v9.py' -v
+  shard:
+    needs: smoke
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        universe: [fixed_20, etf_only]
+        window: [continuous, early, late]
+    env:
+      MODE: ${{ inputs.mode || 'quick' }}
+      SHARD: ${{ matrix.universe }}-${{ matrix.window }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pandas pyarrow pandas-market-calendars
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/market-prices.parquet
+          key: v8-prices-0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba
+      - name: Verify pinned data
+        run: |
+          if ! test -f /tmp/market-prices.parquet; then
+            curl --fail --location --silent --show-error --retry 3 --max-time 150 -o /tmp/market-prices.parquet https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet
+          fi
+          echo '0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba  /tmp/market-prices.parquet' | sha256sum -c
+      - name: Persist checkpoints during replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if test "$MODE" = quick; then flags+=(--quick); fi
+          timeout --signal=TERM --kill-after=30s 35m python -u -m validation_v9 --universe "${{ matrix.universe }}" --window "${{ matrix.window }}" --checkpoint "$RUNNER_TEMP/checkpoint/checkpoint.json" --seconds 1700 --remote "${flags[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v9-${{ env.SHARD }}
+          path: ${{ runner.temp }}/checkpoint/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 90
+      - if: always()
+        run: test ! -f output/state.json
+  audit:
+    needs: smoke
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pandas pyarrow pandas-market-calendars
+      - uses: actions/cache@v4
+        with:
+          path: /tmp/market-prices.parquet
+          key: v8-prices-0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba
+      - run: |
+          if ! test -f /tmp/market-prices.parquet; then
+            curl --fail --location --silent --show-error --retry 3 --max-time 150 -o /tmp/market-prices.parquet https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet
+          fi
+          echo '0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba  /tmp/market-prices.parquet' | sha256sum -c
+          flags=()
+          if curl --fail --location --silent --show-error --retry 2 --max-time 60 -o "$RUNNER_TEMP/membership.parquet" https://github.com/Johnbrick123/sp500-data/releases/download/data/membership_intervals.parquet && echo "bcf51260bc24cba1be9fe436ee86f10867587bdb69ce251f3060d63db64354aa  $RUNNER_TEMP/membership.parquet" | sha256sum -c; then
+            flags+=(--membership-parquet "$RUNNER_TEMP/membership.parquet")
+          else
+            echo "::warning::Pinned membership asset unavailable; audit will report not supplied."
+          fi
+          python -m audit_v9 --output "$RUNNER_TEMP/audit.json" "${flags[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v9-data-audit
+          path: ${{ runner.temp }}/audit.json
+          retention-days: 90
+          overwrite: true
+  report:
+    needs: [smoke, shard, audit]
+    if: always() && github.event.repository.private == false && needs.smoke.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      MODE: ${{ inputs.mode || 'quick' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v9-*
+          path: ${{ runner.temp }}/shards
+      - run: |
+          flags=()
+          if test "$MODE" = quick; then flags+=(--quick); fi
+          python -m report_v8 "$RUNNER_TEMP/shards" --output "$RUNNER_TEMP/report.json" "${flags[@]}"
+      - name: Archive report and audit permanently
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from advisor import v8,v9
+          root=Path(os.environ['RUNNER_TEMP'])
+          rows={}
+          for key,path in [('summary',root/'report.json'),('audit',root/'shards/v9-data-audit/audit.json')]:
+              if path.exists():
+                  rows[key]=json.loads(path.read_text())
+          archive=v9.GitArchive(os.environ['GITHUB_REPOSITORY'],os.environ['GH_TOKEN'],'v9-research-report',os.environ['GITHUB_SHA'],os.environ['MODE'],'report')
+          archive.put({'version':v8.VERSION,'identity':{'revision':os.environ['GITHUB_SHA'],'run':os.environ['GITHUB_RUN_ID'],'attempt':os.environ['GITHUB_RUN_ATTEMPT']},'rows':rows,'checksum':v8.digest(rows)})
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v9-summary
+          path: ${{ runner.temp }}/report.json
+          overwrite: true
+          retention-days: 90
