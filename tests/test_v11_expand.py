@@ -21,6 +21,9 @@ class Expansion(unittest.TestCase):
         self.assertEqual(r['first_seen_at'],NOW.isoformat())
     def test_tournament_sparse(self):
         self.assertEqual(e.tournament([],{},NOW)['status'],'insufficient_prospective_data')
+    def test_persisted_observations(self):
+        t=e.tournament([],{},NOW,prior=[dict(symbol='MSFT',first='2026-12-17',end='2027-01-20',y=.01,adverse=False)])
+        self.assertEqual(t['observations'],1);self.assertFalse(t['promotion_authorized'])
     def test_opinion(self):
         rr,n,bad=e.opinion_rows({'results':[{'caseName':'Microsoft Corporation v. Example','absolute_url':'/opinion/123/','dateFiled':'2026-01-01','cluster_id':123}]},NOW)
         self.assertEqual((n,bad),(1,0));self.assertEqual(rr[0]['stage'],'opinion_reported');self.assertFalse(rr[0]['liability_established'])

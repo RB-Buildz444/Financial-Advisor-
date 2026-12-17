@@ -126,7 +126,7 @@ def main():
     history={};price_status='not_configured'
     if a.pinned_history:
         try:
-            history=expand.history_from_pinned(a.pinned_history,{s for r in rows for s in r['direct_candidates']},now)
+            history=expand.history_from_pinned(a.pinned_history,{s for r in rows for s in r['direct_candidates']}|set(v11.SECTORS.values()),now)
             price_status='pinned_adjusted_history' if history.get('SPY') else 'pinned_history_missing_benchmark'
         except Exception as e:price_status='unavailable_'+type(e).__name__
     elif a.history:
@@ -134,14 +134,31 @@ def main():
     assessments=[v11.assess(r,edges,ctx) for r in latest.values()]
     impacts=[expand.impact(r,x) for r,x in zip(latest.values(),assessments)]
     historical={r['revision']:expand.historical_study(r,history) for r in rows if r.get('collection_mode')=='historical_backfill' and history.get('SPY')}
-    tournament=expand.tournament(rows,history,now) if price_status=='pinned_adjusted_history' else {'status':'no_verified_price_history','promotion_authorized':False}
+    live,live_status=expand.prospective_prices(now)
+    # Mature observations survive the four-month event overlap window. Immutable annual shards.
+    prior=[]
+    for year in range(max(2026,now.year-4),now.year+1):
+        ev,ev_archive,ev_path=load('evaluation/'+str(year),a.remote,folder)
+        if live and year==now.year:
+            for o in expand.observations_from_rows(rows,live,now):
+                if o['first'][:4] not in (str(year),str(year-1)):continue
+                key=o['symbol']+':'+o['first'][:7]
+                ev['rows'].setdefault(key,o)
+            ev['checksum']=v8.digest(ev['rows'])
+            if ev_archive:ev_archive.put(ev)
+            v8.atomic_json(ev_path,ev)
+        prior.extend(ev['rows'].values())
+    tournament=expand.tournament([],{},now,prior=prior)
+    if not live and not prior:tournament['status']='no_prospective_price_feed'
+    # Keep paid-source raw bars out of artifacts and the repository; only derived observations.
+    study_history=live or history
     report=dict(version=11,collected_at=now.isoformat(),sources=health,requests=f.requests,new_or_updated=new,
       events=list(latest.values()),revisions=len(rows),assessments=sorted(assessments,key=lambda r:(-r['research_priority'],r['event_id'])),
       **v11.summarize(rows,now),
       calendar=[dict(event_id=r['id'],date=r['upcoming_date'],status='source_reported_verify_before_use') for r in latest.values() if r['upcoming_date'] and r['upcoming_date']>=now.date().isoformat()],
-      event_studies={r['revision']:v11.study(r,history) for r in rows},
-      market_history_status=price_status,price_symbols=sorted(history),financial_impacts=impacts,historical_studies=historical,tournament=tournament,
-      relationships_status='reviewed_input' if a.relationships else 'not_configured',
+      event_studies={r['revision']:v11.study(r,study_history) for r in rows},sector_studies={r['revision']:expand.sector_study(r,study_history) for r in rows if r['direct_candidates']},
+      market_history_status=price_status,prospective_price_status=live_status,price_symbols=sorted(history),financial_impacts=impacts,historical_studies=historical,tournament=tournament,
+      relationships_status='reviewed_input' if edges else 'no_reviewed_relationships',
       corporate_context_status=ctx_health['status'],corporate_context=ctx,
       promotion_authorized=False,limitations=['bounded coverage, not complete dockets','research priority not a prediction','no calibrated impact scores','no automatic portfolio action'])
     v8.atomic_json(a.output,report)
@@ -150,5 +167,5 @@ def main():
         key='health/'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
         payload={'health':{k:report[k] for k in ('collected_at','sources','requests','new_or_updated','market_history_status')}}
         Archive(key).put(dict(version=v8.VERSION,identity=identity(key),rows=payload,checksum=v8.digest(payload)))
-    print('V11 result',json.dumps(dict(events=len(latest),new=new,revisions=len(rows),requests=f.requests,sources=health)),flush=True)
+    print('V11 result',json.dumps(dict(events=len(latest),new=new,revisions=len(rows),requests=f.requests,sources=health,market_history=price_status,prospective_prices=live_status,historical_studies=len(historical),tournament=tournament['status'])),flush=True)
 if __name__=='__main__':main()

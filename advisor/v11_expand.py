@@ -36,7 +36,7 @@ def registry(raw):
     return issuers,aliases
 
 def configure_registry(f,health,enabled):
-    v11.COMPANIES.clear();v11.COMPANIES.update(BASE)
+    v11.COMPANIES.clear();v11.COMPANIES.update(BASE);v11.matches.index=None
     if not enabled:
         health['company_registry']={'status':'not_configured','companies':len(BASE)};return {}
     try:
@@ -149,13 +149,14 @@ def historical_study(row,history):
     return {'status':'retrospective_current_identity_unverified','published_date':day,
             'results':v11.study(shadow,history)}
 
-def tournament(rows,history,now):
+def observations_from_rows(rows,history,now):
     """Predeclared prospective-only research comparison; chronological split, 63-day embargo.
     No retrospective backfill labels, no rule promotion, no trading return claims."""
     observations=[];seen=set()
     # One earliest event per issuer/month, no duplicated event revisions.
     for r in sorted(rows,key=lambda x:(x['first_seen_at'],x['id'])):
         if r.get('collection_mode')=='historical_backfill':continue
+        if v11.stamp(r['first_seen_at']).date()<date(2026,12,17):continue
         first=v11.stamp(r['first_seen_at']); published=r.get('published_date') or (r.get('published_at') or '')[:10]
         if not published or (first.date()-date.fromisoformat(published)).days not in range(8):continue
         for s,x in v11.study(r,history).items():
@@ -164,6 +165,10 @@ def tournament(rows,history,now):
             seen.add(key)
             observations.append({'first':first.date().isoformat(),'end':z['end'],'symbol':s,'y':z['excess'],
                'adverse':bool(set(r['topics'])&{'fraud','recall','bankruptcy','enforcement'})})
+    return observations
+
+def tournament(rows,history,now,prior=()):
+    observations=sorted({(o['symbol'],o['first'][:7]):o for o in [*observations_from_rows(rows,history,now),*prior]}.values(),key=lambda o:(o['first'],o['symbol']))
     result={'observations':len(observations),'promotion_authorized':False,'status':'insufficient_prospective_data',
       'rules':['always_nonnegative','always_negative','adverse_topic_negative'],'horizon_sessions':21,'embargo_calendar_days':63}
     if len(observations)<80:return result
@@ -177,3 +182,28 @@ def tournament(rows,history,now):
     a,b=scores(train),scores(test);winner=max(result['rules'],key=lambda k:a[k])
     return dict(result,status='exploratory_holdout_no_promotion',training=len(train),holdout=len(test),cutoff=cutoff,
                 training_accuracy=a,holdout_accuracy=b,selected_on_training=winner,selected_holdout_accuracy=b[winner])
+
+def prospective_prices(now):
+    """Opt-in, separate public-research credentials only; no raw bars archived."""
+    import os
+    if not os.environ.get('V11_ALPACA_API_KEY') or not os.environ.get('V11_ALPACA_API_SECRET'):
+        return {},'not_configured'
+    from . import data
+    # Existing validated read-only data adapter. Do not borrow any private credentials.
+    os.environ['ALPACA_API_KEY']=os.environ['V11_ALPACA_API_KEY']
+    os.environ['ALPACA_API_SECRET']=os.environ['V11_ALPACA_API_SECRET']
+    os.environ['ALPACA_FEED']='iex'
+    try:
+        h,feed=data.collect(now)
+        return h,'validated_calendar_'+feed
+    except Exception as exc:
+        return {},'unavailable_'+type(exc).__name__
+
+def sector_study(row,history):
+    out={}
+    for s in row['direct_candidates']:
+        sector=v11.SECTORS.get(s)
+        if sector and history.get(sector):
+            out[s]={'benchmark':sector,'status':'sector_proxy_descriptive',
+                    'results':v11.study(dict(row,direct_candidates=[s]),dict(history,SPY=history[sector]))[s]}
+    return out

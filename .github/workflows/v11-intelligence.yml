@@ -47,10 +47,12 @@ jobs:
           if ! test -f /tmp/market-prices.parquet; then
             curl -fsSL --retry 1 --max-time 120 https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet -o /tmp/market-prices.parquet.tmp && mv /tmp/market-prices.parquet.tmp /tmp/market-prices.parquet || true
           fi
-          python -m pip install pandas pyarrow || true
+          python -m pip install pandas pyarrow pandas-market-calendars || true
       - name: Bounded public collection
         env:
           GH_TOKEN: ${{ github.token }}
+          V11_ALPACA_API_KEY: ${{ secrets.V11_ALPACA_API_KEY }}
+          V11_ALPACA_API_SECRET: ${{ secrets.V11_ALPACA_API_SECRET }}
           COURTLISTENER_API_TOKEN: ${{ secrets.COURTLISTENER_API_TOKEN }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
