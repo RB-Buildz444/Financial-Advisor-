@@ -21,6 +21,10 @@ def render(state,context=None):
     days=table(['Session','Balance (USD)','Daily P/L (USD)','SPY (USD)'],[(x[0],f'{x[1]:.4f}',f'{x[1]-(hist[i-1][1] if i else e.START):+.4f}',f'{x[2]:.4f}') for i,x in enumerate(hist) if i>=len(hist)-30])
     sources=table(['Source','Status','Collected'],[(k,v.get('status'),v.get('collected_at')) for k,v in (context or {}).items() if isinstance(v,dict)])
     market=state.get('market_regime',{})
+    v3=state.get('v3',{})
+    v3rows=table(['Hypothesis','Balance (USD)','Forward observations','Drawdown'],[(k,f'{e.equity(x["account"]):.2f}',sum(r['observed'] for r in x['returns']),f'{x["account"]["max_drawdown"]:.2%}') for k,x in v3.get('accounts',{}).items()])
+    positions=table(['Asset','Synthetic notional (USD)'],[(k,f'{v:.4f}') for k,v in a.get('positions',{}).items()])
+    specialist=table(['Research specialist','Status'],[(k,v.get('status','metadata only')) for k,v in (context or {}).get('analysts',{}).items()])
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Financial Advisor</title>
 <style>body{{font:15px system-ui,sans-serif;max-width:1100px;margin:32px auto;padding:0 18px;color:#182432;background:#f7f8fa}}h1,h2{{margin:20px 0 10px}}.cards{{display:flex;flex-wrap:wrap;gap:12px}}.card{{background:white;border:1px solid #dbe1e8;padding:16px;flex:1;min-width:120px}}.card b{{display:block;font-size:24px}}table{{width:100%;border-collapse:collapse;background:white;margin-bottom:24px}}th,td{{padding:9px;text-align:left;border-bottom:1px solid #dbe1e8;overflow-wrap:anywhere}}th{{background:#e9eef4}}svg{{width:100%;background:white;border:1px solid #dbe1e8}}</style></head>
 <body><h1>Financial Advisor</h1><p>Private simulated portfolio · {esc(state['last_date'])} · No real orders</p>
@@ -30,5 +34,5 @@ def render(state,context=None):
 <text x="45" y="17" font-size="12">{hi:.2f}</text><text x="45" y="228" font-size="12">{lo:.2f}</text>
 <polyline points="{points(1)}" fill="none" stroke="#176a84" stroke-width="2.5"/><polyline points="{points(2)}" fill="none" stroke="#8b5d25" stroke-width="2.5"/>
 <text x="200" y="242" font-size="12" fill="#176a84">Portfolio</text><text x="320" y="242" font-size="12" fill="#8b5d25">SPY</text></svg>
-<p>{esc(hist[0][0])} to {esc(hist[-1][0])}</p><h2>Recent sessions</h2>{days}<h2>Competing forward accounts</h2>{exp}<h2>Strategy results</h2>{ranks}<h2>Recent simulated fills</h2>{trades}<h2>Research coverage</h2>{sources}
+<p>{esc(hist[0][0])} to {esc(hist[-1][0])}</p><h2>Recent sessions</h2>{days}<h2>Competing forward accounts</h2>{exp}<h2>Strategy results</h2>{ranks}<h2>Recent simulated fills</h2>{trades}<h2>V3 experimental accounts</h2><p>Promoted policy: {esc(v3.get('active') or 'V2')}</p>{v3rows}<h2>Diversified holdings</h2>{positions}<h2>Specialist research</h2>{specialist}<h2>Research coverage</h2>{sources}
 <p>Research only. Historical and overlapping holdout results do not establish future performance. No executable quotes or real orders.</p></body></html>"""

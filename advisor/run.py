@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
 from .data import collect_cached
-from . import lab, context, dashboard
+from . import lab, context, dashboard, v3, intelligence
 
 
 def atomic(path, content):
@@ -29,14 +29,17 @@ def run_cycle(history, state=None, feed='fixture'):
                'benchmark':e.START,'events':[],'research':[],'feed':feed,'universe':sorted(history)}
     if state['schema']!=1 or state['feed']!=feed or state['universe']!=sorted(history):
         raise ValueError('State schema, feed, or universe changed; refusing to mix experiments')
+    if 'v3' in state: v3.verify_journal(state['v3'])
     prev=state['last_date']
     if prev == dates[-1]: return state
     if prev and prev not in dates: raise ValueError('Checkpoint absent from market history; refusing to reset')
     lab.init(state,dates[-1])
+    v3.init(state)
     if prev:
         for i in range(dates.index(prev)+1,last+1):
             pending=state['pending']; desired=pending['target'] if pending else None
-            fills=e.step(state['account'],history,i,desired)
+            fills=v3.primary_step(state['account'],history,i,desired)
+            v3.advance(state,history,i)
             lab.advance(state,history,i)
             state['pending']=None
             state['benchmark']*=history[e.BENCHMARK][i]['c']/history[e.BENCHMARK][i-1]['c']
@@ -45,7 +48,8 @@ def run_cycle(history, state=None, feed='fixture'):
     week=datetime.fromisoformat(dates[-1]).isocalendar()[:2]
     state['market_regime']=lab.regime(history,last)
     state['opportunities']=lab.opportunities(history,last)
-    if state['strategy'] is None or tuple(state.get('selection_week',[]))!=week or 'primary_policy' not in state:
+    weekly=state['strategy'] is None or tuple(state.get('selection_week',[]))!=week or 'primary_policy' not in state
+    if weekly:
         winner,research,info=lab.discover(history,len(dates))
         info['stress_holdout']=e.simulate(winner,history,len(dates)-63,len(dates),cost_rate=e.COST*2)
         lab.record_library(state,research,info,dates[-1])
@@ -64,7 +68,9 @@ def run_cycle(history, state=None, feed='fixture'):
     pending={'signal_date':dates[-1],'target':desired,'strategy':strategy.name,
              'reason':'drawdown circuit breaker' if a['halted'] else 'validated rule; next available session open',
              'market_regime':state['market_regime'],'policy':state['primary_policy']}
-    state['pending']=pending; state['last_date']=dates[-1]
+    state['pending']=pending
+    v3.signal(state,history,last,weekly)
+    state['last_date']=dates[-1]
     state['events'].append({'kind':'decision','date':dates[-1],**pending,'equity':e.equity(a),'benchmark':state['benchmark']})
     return state
 
@@ -88,6 +94,7 @@ def report(state):
             lines.append(f'- {event["date"]}: {len(event["fills"])} simulated fill(s); balance ${event["equity"]:.4f}'+ (' (catch-up)' if event['missed_session'] else '')+'.')
             for f in event['fills']: lines.append(f'  - {f["side"]} {f["symbol"]}: ${f["notional"]:.4f} notional; ${f["cost"]:.4f} cost.')
     lines += lab.report_lines(state)
+    lines += v3.report_lines(state)
     info=state['research'][-1].get('lab',{})
     if 'stress_holdout' in info:
         lines.append(f'**Double-cost holdout stress:** {info["stress_holdout"]["return"]:+.2%} return.')
@@ -101,8 +108,14 @@ def main():
     parser.add_argument('--output',type=Path,default=Path('output'))
     parser.add_argument('--research-only',action='store_true',help='Collect context without settling or generating paper trades')
     parser.add_argument('--no-context',action='store_true',help='Daily portfolio only')
+    parser.add_argument('--check-data',action='store_true',help='Read-only daily provider and alignment preflight; no portfolio writes')
     args=parser.parse_args()
-    if args.research_only and args.no_context: parser.error('Conflicting modes')
+    if sum((args.research_only,args.no_context,args.check_data))>1: parser.error('Conflicting modes')
+    if args.check_data:
+        from .data import collect
+        h,feed=collect()
+        print(json.dumps({'status':'validated','feed':feed,'symbols':len(h),'sessions':len(h[e.BENCHMARK]),'last_session':h[e.BENCHMARK][-1]['date']},allow_nan=False))
+        return
     p=args.output/'state.json'
     if not p.exists() and (args.output/'latest.md').exists(): raise RuntimeError('Missing state; refusing to reset portfolio')
     state=json.loads(p.read_text()) if p.exists() else None
@@ -115,6 +128,8 @@ def main():
     result=None
     if not args.no_context:
         result=context.collect_context(args.output,include_slow=not args.research_only)
+        if result:
+            result=intelligence.enrich(args.output,result,state,slow=not args.research_only)
     if state is not None and result is not None:
         atomic(args.output/'dashboard.html',dashboard.render(state,result))
     if not args.research_only:

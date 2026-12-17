@@ -1,4 +1,4 @@
-# Financial Advisor — autonomous paper research, v2
+# Financial Advisor — autonomous paper research, v3
 
 A persistent $100 simulated portfolio. No real orders, deposits, brokerage endpoints, or real-money trading.
 
@@ -35,3 +35,15 @@ Provider references:
 - https://docs.alpaca.markets/us/reference/news-3
 - https://www.sec.gov/search-filings/edgar-application-programming-interfaces
 - https://fred.stlouisfed.org/docs/api/fred/series_observations.html
+
+## V3 research laboratory
+
+- Preserves V2 state and its original $100 portfolio; no historical balance reset. Twelve additional isolated $100 shadow policies, including eight bounded challenger hypotheses, three controls, and one prior-day-signal open/close proxy. The legacy six accounts remain unchanged.
+- Diversified synthetic holdings, sell-before-buy accounting, individual 35% target caps, 80% combined target exposure, next-open execution and the existing permanent drawdown circuit breaker. V2 legacy single-symbol behavior remains until a challenger qualifies. No options, leverage, real money or broker orders.
+- Challenger promotion requires 126 paired forward observations, positive excess in both halves versus cash, exposure-capped SPY and V2, a conservative block-score heuristic, positive training and validation under doubled costs, and acceptable drawdown. This is not formal significance or proof; holdout is diagnostic. A candidate can fall back to V2.
+- Technical, fundamental, macro, news, quantitative, contrarian and intraday specialist evidence records are separate, deterministic modules; sentiment abstains until validated. They are not independent LLM agents. Crossref weekly metadata discovery records possible research topics but does not read papers, infer findings or create executable strategies from text.
+- Bounded composite hypotheses (momentum plus volatility, risk balancing, breakout etc.) are versioned. After five observed forward sessions, weekly generation proposes up to three new factor combinations; qualifying candidates enter up to eight additional isolated $100 trials with immutable IDs and parent lineage. This is bounded rule invention, not unrestricted AI-generated executable code. The forward decision journal includes an internal hash chain, per-policy forecasts after 20 observations, Brier loss, rejected alternatives and ex-post counterfactual comparisons. The chain is checked before subsequent ledger updates; hash chaining is not external notarization.
+- Historical replay reports coverage for 2008, 2020 and 2022 and the worst observed 21-session interval. Default short provider history cannot cover older crises. Run python -m advisor.v3 aligned-history.json with lawful, aligned daily OHLCV JSON to replay longer periods offline. The open-close experiment is not a true intraday strategy or order-book simulation.
+- V3 results are saved only through the existing guarded private workflow. Live provider authentication and forward performance still require private-runner configuration. No market-data secrets or private output should be committed to this public source repository.
+
+Read-only provider preflight: python -m advisor.run --check-data. This validates current daily data and alignment without writing portfolio state or placing any order. Configure credentials privately first.
