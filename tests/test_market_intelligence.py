@@ -54,3 +54,13 @@ class MarketIntelligenceTests(unittest.TestCase):
         _,flows=mi.form4(XML.replace(b'<transactionCode>P',b'<transactionCode>A'),FILING)
         self.assertEqual(flows[0]['kind'],'other_reported_transaction')
         self.assertIsNone(mi.number('nan'))
+
+    def test_impact_waits_until_after_first_seen(self):
+        filing={**FILING,'first_seen_at':'2026-12-17T15:00:00+00:00'}
+        dates=['2026-12-16','2026-12-17','2026-12-18','2026-12-21']
+        history={'ABC':[{'date':d,'c':p} for d,p in zip(dates,[80,90,100,110])],
+                 'SPY':[{'date':d,'c':p} for d,p in zip(dates,[90,95,100,102])]}
+        rows=mi.impact_observations([filing],history)
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['baseline'],'2026-12-18')
+        self.assertAlmostEqual(rows[0]['excess_return'],.08)
