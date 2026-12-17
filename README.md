@@ -1,6 +1,6 @@
 # Financial Advisor — autonomous paper research
 
-Independent experimental portfolio starting with exactly **$20 in simulated capital**. No brokerage orders, funds, or real-money trading.
+Independent experimental portfolio starting with exactly **$100 in simulated capital**. No brokerage orders, funds, or real-money trading.
 
 ## Setup
 1. Make this repository private in Settings → General → Danger Zone → Change repository visibility. The market-data workflow deliberately refuses to run in a public repository.
@@ -21,7 +21,7 @@ Set credentials securely in environment variables before the last command. --out
 - Collector batches 12 liquid US ETFs and about three years of adjusted daily bars, retries transient failures, paginates, checks calendar and rejects stale or missing data.
 - Strategy search explores 43 fixed parameter combinations across momentum, trend, mean reversion, benchmark and cash. Selection is weekly; holding periods are unrestricted across daily sessions.
 - Historical lab uses 252 training sessions followed by 126 validation sessions. Rank by return minus drawdown; validation is used for selection, not an independent final test. Forward performance is the meaningful experiment.
-- Portfolio starts at $20 once. Synthetic fractional notional, 80% maximum target exposure, no leverage, shorting, options, deposits or withdrawals. Holdings can drift between fills. Modeled transaction costs 0.1% per dollar traded. Signals execute at the next session open; missed sessions do not generate invented decisions.
+- Portfolio starts at $100 once. Synthetic fractional notional, 80% maximum target exposure, no leverage, shorting, options, deposits or withdrawals. Holdings can drift between fills. Modeled transaction costs 0.1% per dollar traded. Signals execute at the next session open; missed sessions do not generate invented decisions.
 - Risk circuit breaker permanently halts new exposure after a 20% peak-to-trough drawdown, liquidating at a modeled open. This is not a guaranteed loss cap.
 - Learning retains weekly rankings and forward decisions. Statistical adaptive search, not an LLM that writes its own code.
 - Reports retain equity, returns, cash, exposure, costs, risk, SPY and cash comparisons and audit events. The SPY benchmark has no modeled fees and is not risk-matched.

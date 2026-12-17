@@ -3,7 +3,7 @@ from dataclasses import dataclass, asdict
 from statistics import mean
 import math
 
-START = 20.0
+START = 100.0
 COST = 0.001
 MAX_WEIGHT = 0.80
 MAX_DRAWDOWN = 0.20

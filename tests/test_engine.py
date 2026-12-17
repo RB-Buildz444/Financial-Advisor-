@@ -19,9 +19,14 @@ class TestEngine(unittest.TestCase):
         h['SPY'][201]['c']=1e20
         self.assertEqual(before,e.target(s,h,200))
     def test_first_session_no_fills(self):
-        s=run_cycle(fixture()); self.assertEqual(e.equity(s['account']),20); self.assertEqual(s['account']['trades'],0)
+        s=run_cycle(fixture()); self.assertEqual(e.equity(s['account']),100); self.assertEqual(s['account']['trades'],0)
         self.assertEqual(s['pending']['signal_date'],s['last_date'])
-        self.assertIn('$20.0000',report(s))
+        self.assertEqual(s['benchmark'],100)
+        self.assertEqual(s['account']['peak'],100)
+        self.assertIn('| Starting balance | $100.00 |',report(s))
+        self.assertIn('| Current balance | $100.0000 |',report(s))
+        self.assertIn('| Cash comparison | $100.00 |',report(s))
+        self.assertIn('| Profit / loss | $+0.0000 (+0.00%) |',report(s))
     def test_duplicate_run(self):
         h=fixture(); s=run_cycle(h); old=copy.deepcopy(s)
         self.assertEqual(run_cycle(h,s),old)
