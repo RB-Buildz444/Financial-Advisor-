@@ -134,7 +134,7 @@ def main():
     if not args.no_context:
         result=context.collect_context(args.output,include_slow=not args.research_only)
         if result:
-            result=intelligence.enrich(args.output,result,state,slow=not args.research_only)
+            result=intelligence.enrich(args.output,result,state,slow=not args.research_only,history=None if args.research_only else history)
     if state is not None and result is not None:
         atomic(args.output/'dashboard.html',dashboard.render(state,result))
     if not args.research_only:
