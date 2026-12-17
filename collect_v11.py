@@ -5,7 +5,7 @@ from datetime import datetime,timezone,timedelta
 from urllib.request import Request,HTTPRedirectHandler,build_opener
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from advisor import v11,v8,v9,v11_expand as expand
+from advisor import v11,v8,v9,v11_expand as expand,v11_quality as quality
 from validation_v10 import Archive as BaseArchive
 
 FEEDS={'ftc':'https://www.ftc.gov/feeds/press-release.xml',
@@ -14,9 +14,12 @@ FEEDS={'ftc':'https://www.ftc.gov/feeds/press-release.xml',
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kw):return None
 class Fetch:
-    def __init__(self,budget=32):self.remaining=budget;self.requests=0
+    def __init__(self,budget=32):self.remaining=budget;self.requests=0;self.memo={};self.cache_hits=0
     def get(self,url,source,headers=None):
         v11.safe_url(source,url)
+        # Same-run only, including auth scope in memory; never serialize headers or raw responses.
+        key=(source,url,tuple(sorted((headers or {}).items())))
+        if key in self.memo:self.cache_hits+=1;return self.memo[key]
         for attempt in range(2):
             if self.remaining<=0:raise RuntimeError('request budget exhausted')
             self.remaining-=1;self.requests+=1
@@ -26,6 +29,7 @@ class Fetch:
                 with build_opener(NoRedirect()).open(req,timeout=8) as resp:
                     raw=resp.read(2_000_001)
                     if len(raw)>2_000_000:raise ValueError('response size limit')
+                    self.memo[key]=raw
                     return raw
             except HTTPError as exc:
                 if exc.code not in (429,500,502,503,504) or attempt:raise
@@ -36,7 +40,7 @@ class Fetch:
                 if attempt:raise
                 time.sleep(1)
     def json(self,url,source,headers=None):return json.loads(self.get(url,source,headers))
-def collect(now,f):
+def collect(now,f,previous_rows=(),previous_health=()):
     rows=[];health={}
     issuers=expand.configure_registry(f,health,bool(os.environ.get('SEC_USER_AGENT')))
     matches=getattr(v11.matches,'index',None)
@@ -63,12 +67,23 @@ def collect(now,f):
     start,end,term=expand.backfill_window(now)
     def historical():
         rr,n,bad,meta=expand.federal_batch(f,expand.federal_url(start,end,term=term),now)
+        pages=1
+        if isinstance(meta.get('page_count'),int) and meta['page_count']>1 and getattr(f,'remaining',0)>12:
+            try:
+                extra,n2,bad2,_=expand.federal_batch(f,expand.federal_url(start,end,term=term,page=2),now)
+                rr.extend(extra);n+=n2;bad+=bad2;pages=2
+            except Exception as exc:meta['second_page_error']=type(exc).__name__
         for r in rr:r['collection_mode']='historical_backfill'
-        return rr,n,bad,dict(meta,start=start.isoformat(),end=end.isoformat(),topic=term)
-    run('historical_federal_register',historical)
+        return rr,n,bad,dict(meta,start=start.isoformat(),end=end.isoformat(),topic=term,pages_fetched=pages,bounded_first_page=pages==1)
+    if quality.historical_windows_done(previous_health,now):
+        health['historical_federal_register']={'status':'reused_completed_daily_window','start':start.isoformat(),'end':end.isoformat(),'topic':term}
+    else:run('historical_federal_register',historical)
     token=os.environ.get('COURTLISTENER_API_TOKEN')
     if token:
-        for s in expand.rotating_symbols(issuers,now)+expand.discovery_symbols(issuers,now):
+        selected=expand.rotating_symbols(issuers,now)+expand.discovery_symbols(issuers,now)
+        followup=quality.followup_symbol(previous_rows,set(selected),now)
+        if followup and getattr(f,'remaining',0)>7:selected.append(followup)
+        for s in selected:
             u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':'"'+v11.COMPANIES[s][0]+'"','type':'r','order_by':'dateFiled desc'})
             run('courtlistener_'+s,lambda u=u:v11.court(f.json(u,'courtlistener',{'Authorization':'Token '+token}),now))
         u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':term,'type':'o','court':'scotus','order_by':'dateFiled desc'})
@@ -105,11 +120,16 @@ def main():
     now=datetime.now(timezone.utc);month=now.strftime('%Y-%m');folder=a.output.parent
     doc,archive,path=load(month,a.remote,folder)
     allrows=dict(doc['rows']);cursor=now.replace(day=1)
-    for _ in range(3):
+    # Six-month overlap gives 63-session studies time to mature.
+    for _ in range(5):
         cursor=(cursor-timedelta(days=1)).replace(day=1)
         old,_,_=load(cursor.strftime('%Y-%m'),a.remote,folder)
         for k,r in old['rows'].items():allrows.setdefault(k,r)
-    f=Fetch();fresh,health=collect(now,f);new=0
+    qdoc,qarchive,qpath=load('quality/'+month,a.remote,folder)
+    previous_health=[x for x in qdoc['rows'].values() if x.get('kind')=='run_health']
+    prior_ids={r['id'] for r in allrows.values()}
+    f=Fetch();fresh,health=collect(now,f,list(allrows.values()),previous_health);new=0
+    fresh_ids={r['id'] for r in fresh}
     for row in fresh:
         key=row['revision']
         if key not in allrows:doc['rows'][key]=row;allrows[key]=row;new+=1
@@ -131,7 +151,8 @@ def main():
         except Exception as e:price_status='unavailable_'+type(e).__name__
     elif a.history:
         history=json.loads(a.history.read_text());price_status='supplied_unverified'
-    assessments=[v11.assess(r,edges,ctx) for r in latest.values()]
+    first=quality.earliest(rows)
+    assessments=[v11.assess(dict(r,first_seen_at=first[r['id']]['first_seen_at']),edges,ctx) for r in latest.values()]
     impacts=[expand.impact(r,x) for r,x in zip(latest.values(),assessments)]
     historical={r['revision']:expand.historical_study(r,history) for r in rows if r.get('collection_mode')=='historical_backfill' and history.get('SPY')}
     live,live_status=expand.prospective_prices(now)
@@ -140,7 +161,7 @@ def main():
     for year in range(max(2026,now.year-4),now.year+1):
         ev,ev_archive,ev_path=load('evaluation/'+str(year),a.remote,folder)
         if live and year==now.year:
-            for o in expand.observations_from_rows(rows,live,now):
+            for o in expand.observations_from_rows(list(first.values()),live,now):
                 if o['first'][:4] not in (str(year),str(year-1)):continue
                 key=o['symbol']+':'+o['first'][:7]
                 ev['rows'].setdefault(key,o)
@@ -152,11 +173,37 @@ def main():
     if not live and not prior:tournament['status']='no_prospective_price_feed'
     # Keep paid-source raw bars out of artifacts and the repository; only derived observations.
     study_history=live or history
-    report=dict(version=11,collected_at=now.isoformat(),sources=health,requests=f.requests,new_or_updated=new,
+    # Durable derived per-event/horizon observations, sharded by first-seen month.
+    observations=[]
+    market_new=quality.market_observations(list(first.values()),live,now)
+    months=sorted({r['first_seen_at'][:7] for r in first.values()}|{month})
+    for m in months:
+        md,ma,mp=load('market-quality/'+m,a.remote,folder)
+        changed=False
+        for o in market_new:
+            if o['first_seen_at'][:7]!=m:continue
+            k=v11.digest([o['event_id'],o['symbol'],o['horizon']])
+            if k not in md['rows']:md['rows'][k]=o;changed=True
+        if changed:
+            md['checksum']=v8.digest(md['rows'])
+            if ma:ma.put(md)
+            v8.atomic_json(mp,md)
+        observations.extend(md['rows'].values())
+    audit=quality.report(list(latest.values()),getattr(f,'issuers',{}),{x['event_id']:x for x in assessments},health,fresh,now,observations,previous_health)
+    audit['cases']=quality.case_timelines(rows)
+    audit['market_coverage']={'validated_live_symbols':sorted(live),'uncovered_event_symbols':sorted({s for r in first.values() for s in r['direct_candidates']}-set(live)),
+        'status':live_status,'raw_prices_archived':False}
+    audit['metrics'].update(new_event_ids=len(fresh_ids-prior_ids),new_revisions=new,cache_hits=f.cache_hits,requests=f.requests)
+    run_health=dict(kind='run_health',collected_at=now.isoformat(),sources=health,metrics=audit['metrics'])
+    qdoc['rows'][v11.digest([now.isoformat(),os.environ.get('GITHUB_RUN_ID','local')])]=run_health
+    qdoc['checksum']=v8.digest(qdoc['rows'])
+    if qarchive:qarchive.put(qdoc)
+    v8.atomic_json(qpath,qdoc)
+    report=dict(version=11,quality_version='11.9',quality=audit,collected_at=now.isoformat(),sources=health,requests=f.requests,new_or_updated=new,
       events=list(latest.values()),revisions=len(rows),assessments=sorted(assessments,key=lambda r:(-r['research_priority'],r['event_id'])),
       **v11.summarize(rows,now),
       calendar=[dict(event_id=r['id'],date=r['upcoming_date'],status='source_reported_verify_before_use') for r in latest.values() if r['upcoming_date'] and r['upcoming_date']>=now.date().isoformat()],
-      event_studies={r['revision']:v11.study(r,study_history) for r in rows},sector_studies={r['revision']:expand.sector_study(r,study_history) for r in rows if r['direct_candidates']},
+      event_studies={r['revision']:v11.study(r,study_history) for r in first.values()},sector_studies={r['revision']:expand.sector_study(r,study_history) for r in first.values() if r['direct_candidates']},
       market_history_status=price_status,prospective_price_status=live_status,price_symbols=sorted(history),financial_impacts=impacts,historical_studies=historical,tournament=tournament,
       relationships_status='reviewed_input' if edges else 'no_reviewed_relationships',
       corporate_context_status=ctx_health['status'],corporate_context=ctx,
@@ -167,5 +214,6 @@ def main():
         key='health/'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
         payload={'health':{k:report[k] for k in ('collected_at','sources','requests','new_or_updated','market_history_status')}}
         Archive(key).put(dict(version=v8.VERSION,identity=identity(key),rows=payload,checksum=v8.digest(payload)))
+    print('V11.9 quality',json.dumps(dict(metrics=audit['metrics'],market_observations=len(observations),case_count=len(audit['cases']),duplicate_groups=len(audit['duplicate_candidate_groups']))),flush=True)
     print('V11 result',json.dumps(dict(events=len(latest),new=new,revisions=len(rows),requests=f.requests,sources=health,market_history=price_status,prospective_prices=live_status,historical_studies=len(historical),tournament=tournament['status'])),flush=True)
 if __name__=='__main__':main()

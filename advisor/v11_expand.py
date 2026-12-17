@@ -1,4 +1,4 @@
-"""V11.1–V11.8 public research expansion. No trading or promotion."""
+"""V11.1–V11.9 public research expansion. No trading or promotion."""
 import calendar,math,re
 from collections import Counter,defaultdict
 from datetime import date,datetime,timedelta,timezone

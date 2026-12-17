@@ -53,7 +53,7 @@ class Text(HTMLParser):
 def plain(s,limit=500):
     p=Text();p.feed(str(s or '')[:20000]);return ' '.join(' '.join(p.parts).split())[:limit]
 def norm(s):return ' '.join(re.findall(r'[a-z0-9]+',s.lower()))
-def matches(text):
+def matching_aliases(text):
     n=norm(text).split()
     # Cache only within an unchanged registry; configuration clears this cache.
     if not getattr(matches,'index',None) or matches.size!=len(COMPANIES):
@@ -63,7 +63,12 @@ def matches(text):
                 words=tuple(norm(alias).split())
                 if words:index[words[0]].append((words,s))
         matches.index=index;matches.size=len(COMPANIES)
-    return sorted({s for i,w in enumerate(n) for a,s in matches.index.get(w,()) if tuple(n[i:i+len(a)])==a})
+    found=defaultdict(set)
+    for i,w in enumerate(n):
+        for a,s in matches.index.get(w,()):
+            if tuple(n[i:i+len(a)])==a:found[s].add(' '.join(a))
+    return {s:sorted(a) for s,a in sorted(found.items())}
+def matches(text):return sorted(matching_aliases(text))
 def safe_url(source,url):
     u=urlsplit(url)
     if u.scheme!='https' or u.hostname!=HOSTS[source] or u.username or u.password or u.port not in (None,443):
@@ -85,13 +90,16 @@ def event(source,key,url,title,now,published=None,day=None,detail='',explicit=No
     if day:
         day=date.fromisoformat(day).isoformat()
         if day>now.date().isoformat():raise ValueError('Future publication date')
-    syms=matches(title+' '+detail)
+    title_aliases=matching_aliases(title)
+    all_aliases=matching_aliases(title+' '+detail)
+    syms=sorted(all_aliases)
     tags=sorted(k for k,p in TOPICS.items() if re.search(p,title+' '+detail,re.I))
     if not syms and not (source=='federal_register' and set(tags)&{'trade','environment','patent','antitrust','regulation'}):return None
     # Store only short public titles and source links; no full text or unrelated personal cases.
     row=dict(source=source,source_id=str(key),source_url=safe_url(source,url),title=title,
         published_at=published,published_date=day,stage=explicit or stage(title),topics=tags,
         direct_candidates=syms,case_id=str(case_id) if case_id else None,
+        match_evidence={s:{'title_aliases':title_aliases.get(s,[]),'matched_aliases':all_aliases[s]} for s in syms},
         upcoming_date=date.fromisoformat(upcoming).isoformat() if upcoming else None,
         evidence_status='official_metadata_entity_match_unreviewed',liability_established=False,promotion_authorized=False)
     row['id']=digest([source,str(key)]);row['revision']=digest(row);row['first_seen_at']=now.isoformat()
@@ -161,7 +169,7 @@ def court(raw,now):
             # Do not mistake an opinion or document URL for a docket.
             if not re.match(r'^/docket/\d+(?:/[^/]+)?/?$',urlsplit(url).path):
                 raise ValueError('Invalid docket URL')
-            docket=docket or link
+            docket=docket or re.match(r'^/docket/(\d+)',urlsplit(url).path).group(1)
             day=n.get('dateFiled') or n.get('date_filed')
             r=event('courtlistener','docket:'+str(docket),url,name,now,
                 day=day,explicit='docket_discovery',case_id=docket)

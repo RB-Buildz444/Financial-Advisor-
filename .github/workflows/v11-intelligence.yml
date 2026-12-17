@@ -2,7 +2,7 @@ name: V11 public legal intelligence
 on:
   push:
     branches: [main]
-    paths: ['advisor/v11.py','advisor/v11_expand.py','collect_v11.py','tests/test_v11.py','tests/test_v11_expand.py','research/v11-relationships.json','.github/workflows/v11-intelligence.yml']
+    paths: ['advisor/v11.py','advisor/v11_expand.py','advisor/v11_quality.py','tests/test_v11_quality.py','collect_v11.py','tests/test_v11.py','tests/test_v11_expand.py','research/v11-relationships.json','.github/workflows/v11-intelligence.yml']
   workflow_dispatch:
   schedule:
     - cron: '35 22 * * 1-5'
