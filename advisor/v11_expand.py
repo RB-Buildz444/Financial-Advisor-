@@ -1,4 +1,4 @@
-"""V11.1–V11.7 public research expansion. No trading or promotion."""
+"""V11.1–V11.8 public research expansion. No trading or promotion."""
 import calendar,math,re
 from collections import Counter,defaultdict
 from datetime import date,datetime,timedelta,timezone
@@ -8,7 +8,7 @@ from . import v11
 FR='https://www.federalregister.gov/api/v1/documents.json?'
 SEC='https://www.sec.gov/files/company_tickers.json'
 AGENCIES={
- 'trade':['international-trade-commission','international-trade-administration','industry-and-security-bureau','trade-representative-office'],
+ 'trade':['international-trade-commission','international-trade-administration','industry-and-security-bureau','trade-representative-office-of-united-states'],
  'treasury':['treasury-department','foreign-assets-control-office'],
  'environment':['environmental-protection-agency'],
  'communications':['federal-communications-commission'],

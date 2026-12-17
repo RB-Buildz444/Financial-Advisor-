@@ -27,6 +27,29 @@ class V11Tests(unittest.TestCase):
     def test_court(self):
         data={'results':[{'caseName':'Microsoft Corporation v. Example','absolute_url':'/docket/123/','docket_id':123,'dateFiled':'2026-01-01'}]}
         rr,_,_=v11.court(data,NOW);self.assertEqual(rr[0]['stage'],'docket_discovery');self.assertFalse(rr[0]['liability_established'])
+    def test_recap_v4_docket_link_and_children(self):
+        data={'results':[{'caseName':'Walmart Inc v. Example','docket_absolute_url':'/docket/123/walmart/','docket_id':123,'dateFiled':'2026-01-01',
+            'recap_documents':[{'id':7,'entry_date_filed':'2026-12-01','description':'Motion to dismiss','absolute_url':'/docket/123/7/walmart/'},
+                               {'id':8,'entry_date_filed':'2027-01-01','description':'Future motion'}]},
+            {'case_name':'Microsoft Corporation v. Example','docket_id':124,'date_filed':'2026-01-01'}]}
+        rr,n,bad=v11.court(data,NOW)
+        self.assertEqual((n,bad),(2,1))
+        self.assertEqual([r['source_id'] for r in rr],['docket:123','document:7','docket:124'])
+        self.assertTrue(all(not r['liability_established'] and not r['promotion_authorized'] for r in rr))
+    def test_recap_rejects_untrusted_or_missing_docket(self):
+        data={'results':[{'caseName':'Walmart Inc','docket_absolute_url':'https://example.com/docket/1/'},
+                         {'caseName':'Walmart Inc','absolute_url':'/opinion/123/'},
+                         {'caseName':'Walmart Inc'}]}
+        self.assertEqual(v11.court(data,NOW),([],3,3))
+    def test_sec_rss_date_and_atom_alternate(self):
+        from collect_v11 import FEEDS
+        self.assertEqual(FEEDS['sec'],'https://www.sec.gov/enforcement-litigation/litigation-releases/rss')
+        xml=b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>lr-1</id><title>SEC complaint against Walmart Inc</title><link rel="self" href="https://www.sec.gov/feed"/><link rel="alternate" href="/enforcement-litigation/litigation-releases/lr-1"/><published>2026-12-17</published></entry></feed>'
+        rr,n,bad=v11.rss('sec',xml,NOW)
+        self.assertEqual((n,bad),(1,0))
+        self.assertEqual(rr[0]['published_date'],'2026-12-17')
+        self.assertIsNone(rr[0]['published_at'])
+        self.assertTrue(rr[0]['source_url'].endswith('/lr-1'))
     def test_relationship(self):
         e=dict(from_symbol='MSFT',to_symbol='XYZ',kind='supplier',source_url='https://www.sec.gov/x',published_at='2026-12-01T00:00:00Z',evidence='reviewed filing',reviewed=True)
         edges=v11.reviewed_edges({'relationships':[e,dict(e,reviewed=False),dict(e,published_at='2027-01-01T00:00:00Z')]},NOW)

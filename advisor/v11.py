@@ -102,15 +102,24 @@ def rss(source,raw,now):
     if root.tag.split('}')[-1] not in ('rss','feed','RDF'):raise ValueError('Not a feed')
     items=[x for x in root.iter() if x.tag.split('}')[-1] in ('item','entry')]
     def field(n,*names):
-        for x in n:
-            if x.tag.split('}')[-1] in names:return x.text or x.attrib.get('href')
+        for name in names:
+            for x in n:
+                if x.tag.split('}')[-1]!=name:continue
+                if name=='link' and x.attrib.get('rel','alternate')!='alternate':continue
+                value=(x.text or '').strip() or x.attrib.get('href')
+                if value:return value
         return None
     out=[];invalid=0
     for n in items[:100]:
         try:
-            link=urljoin('https://'+HOSTS[source],field(n,'link') or '')
+            target=field(n,'link')
+            if not target:raise ValueError('Missing feed link')
+            link=urljoin('https://'+HOSTS[source],target)
+            published=field(n,'pubDate','published','updated','date')
+            # Date-only RSS/Atom metadata is not a timezone-aware timestamp.
+            day=published if published and re.fullmatch(r'\d{4}-\d{2}-\d{2}',published) else None
             r=event(source,field(n,'guid','id') or link,link,field(n,'title'),now,
-                published=field(n,'pubDate','published','updated','date'),detail=field(n,'description','summary') or '')
+                published=None if day else published,day=day,detail=field(n,'description','summary') or '')
             if r:out.append(r)
         except (ValueError,TypeError,OverflowError):invalid+=1
     return out,len(items),invalid
@@ -138,21 +147,39 @@ def recalls(raw,now,kind):
         except (ValueError,TypeError,KeyError):invalid+=1
     return out,len(raw['results']),invalid
 def court(raw,now):
+    """RECAP v4 docket and nested document metadata; isolate malformed children."""
     out=[];invalid=0
     for n in raw['results']:
         try:
-            name=n['caseName'];link=n['absolute_url'];docket=n.get('docket_id') or n.get('docketId') or link
-            r=event('courtlistener','docket:'+str(docket),urljoin('https://www.courtlistener.com',link),name,now,
-                day=n.get('dateFiled'),explicit='docket_discovery',case_id=docket)
+            name=n.get('caseName') or n.get('case_name') or n.get('case_name_full')
+            link=n.get('docket_absolute_url') or n.get('absolute_url')
+            docket=n.get('docket_id') or n.get('docketId')
+            if not link and docket and str(docket).isdigit():
+                link='/docket/'+str(docket)+'/'
+            if not name or not link:raise ValueError('Missing docket metadata')
+            url=safe_url('courtlistener',urljoin('https://www.courtlistener.com',link))
+            # Do not mistake an opinion or document URL for a docket.
+            if not re.match(r'^/docket/\d+(?:/[^/]+)?/?$',urlsplit(url).path):
+                raise ValueError('Invalid docket URL')
+            docket=docket or link
+            day=n.get('dateFiled') or n.get('date_filed')
+            r=event('courtlistener','docket:'+str(docket),url,name,now,
+                day=day,explicit='docket_discovery',case_id=docket)
             if r:out.append(r)
-            for doc in (n.get('recap_documents') or [])[:3]:
+        except (ValueError,TypeError,KeyError,AttributeError):invalid+=1;continue
+        documents=n.get('recap_documents') or []
+        if not isinstance(documents,list):invalid+=1;continue
+        for doc in documents[:3]:
+            try:
                 ident=doc.get('id') or doc.get('recap_document_id')
-                day=doc.get('entry_date_filed') or doc.get('date_filed');desc=doc.get('description') or doc.get('short_description')
+                day=doc.get('entry_date_filed') or doc.get('date_filed')
+                desc=doc.get('description') or doc.get('short_description')
                 if not ident or not day or not desc:continue
-                r=event('courtlistener','document:'+str(ident),urljoin('https://www.courtlistener.com',doc.get('absolute_url') or link),
+                target=doc.get('absolute_url') or url
+                r=event('courtlistener','document:'+str(ident),urljoin('https://www.courtlistener.com',target),
                     name+' — '+plain(desc),now,day=day,explicit='docket_update',case_id=docket)
                 if r:out.append(r)
-        except (ValueError,TypeError,KeyError):invalid+=1
+            except (ValueError,TypeError,KeyError,AttributeError):invalid+=1
     return out,len(raw['results']),invalid
 def reviewed_edges(snapshot,asof):
     out=[]

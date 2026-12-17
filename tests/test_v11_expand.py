@@ -11,6 +11,13 @@ class Expansion(unittest.TestCase):
         start,end,term=e.backfill_window(NOW)
         self.assertLess(end,NOW.date());self.assertEqual(start.day,1);self.assertIn(term,e.TOPICS)
         self.assertIn('conditions%5Bagencies%5D%5B%5D',e.federal_url(start,end,['test']))
+    def test_trade_agency_slug(self):
+        from urllib.parse import parse_qs,urlsplit
+        url=e.federal_url(date(2026,12,1),date(2026,12,17),e.AGENCIES['trade'])
+        agencies=parse_qs(urlsplit(url).query)['conditions[agencies][]']
+        self.assertIn('trade-representative-office-of-united-states',agencies)
+        self.assertNotIn('trade-representative-office',agencies)
+        self.assertEqual(len(agencies),4)
     def test_impact(self):
         r=v11.event('ftc','x','https://www.ftc.gov/x','Microsoft Corporation patent complaint',NOW,day='2026-12-17')
         x=e.impact(r,v11.assess(r));self.assertIsNone(x['financial_impact_usd']);self.assertIsNone(x['direction']);self.assertFalse(x['promotion_authorized'])

@@ -10,7 +10,7 @@ from validation_v10 import Archive as BaseArchive
 
 FEEDS={'ftc':'https://www.ftc.gov/feeds/press-release.xml',
  'doj':'https://www.justice.gov/news/rss?field_component=376&require_all=0&search_api_language=en&show_public_archived=0&type%5B1%5D=press_release',
- 'sec':'https://www.sec.gov/rss/litigation/litreleases.htm'}
+ 'sec':'https://www.sec.gov/enforcement-litigation/litigation-releases/rss'}
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kw):return None
 class Fetch:
