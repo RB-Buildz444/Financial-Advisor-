@@ -137,7 +137,33 @@ def graph(filings):
     return {'people':list(people.values()),'relationships':list(edges.values()),'capital_events':flows,
             'note':'Joint reporting does not establish individual allocation. Amendments not summed; no inferred family links.'}
 
-def enrich(output,snapshot,now):
+def impact_observations(filings,history):
+    """Strictly after first observation; close-to-close excess, not causal attribution."""
+    bench=history.get('SPY',[])
+    bm={r['date']:r['c'] for r in bench}
+    days=sorted(bm)
+    results=[]
+    for f in filings:
+        sym=f['symbol']
+        bars={r['date']:r['c'] for r in history.get(sym,[])}
+        # A filing known intraday may be actionable earlier; conservative next-session baseline.
+        # Require a full session following observation, so no retroactive profits.
+        try:
+            cutoff=max(utc(f['published_at']),utc(f['first_seen_at'])).date().isoformat()
+        except (ValueError,KeyError,TypeError): continue
+        candidates=[i for i,d in enumerate(days) if d>cutoff and d in bars]
+        if not candidates: continue
+        i=candidates[0]; start=days[i]
+        for n in HORIZONS:
+            if i+n>=len(days): continue
+            end=days[i+n]
+            if end not in bars or min(bars[start],bm[start],bars[end],bm[end])<=0: continue
+            raw=bars[end]/bars[start]-1; ref=bm[end]/bm[start]-1
+            results.append({'filing_id':f['id'],'symbol':sym,'sessions':n,'baseline':start,'end':end,
+                            'asset_return':raw,'benchmark_return':ref,'excess_return':raw-ref})
+    return results
+
+def enrich(output,snapshot,now,history=None):
     source=context.cached('public-filings',collect,now,output/'cache',21600)
     snapshot['public_filings']=source
     path=output/'market_intelligence.json'
@@ -148,8 +174,13 @@ def enrich(output,snapshot,now):
         old=ledger['filings'].get(key)
         if old and old.get('detail_status')=='parsed': continue
         ledger['filings'][key]={**row,'first_seen_at':old['first_seen_at'] if old else now.isoformat()}
+    if history is not None:
+        observed=ledger.setdefault('impact',{})
+        for row in impact_observations(list(ledger['filings'].values()),history):
+            key=f"{row['filing_id']}:{row['symbol']}:{row['sessions']}"
+            observed.setdefault(key,row)
     context.atomic_json(path,ledger)
     network=graph(list(ledger['filings'].values()))
     snapshot['market_intelligence']={'status':source['status'],'collected_at':source['collected_at'],
-        'filing_count':len(ledger['filings']),**network,'trade_eligible':False}
+        'filing_count':len(ledger['filings']),**network,'impact_observations':list(ledger.get('impact',{}).values()),'trade_eligible':False}
     return snapshot
