@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
 from .data import collect_cached
-from . import lab, context, dashboard, v3, intelligence, capital, v4, v5
+from . import lab, context, dashboard, v3, intelligence, capital, v4, v5, v6
 
 
 def atomic(path, content):
@@ -133,6 +133,7 @@ def execute(args):
     mode='research' if args.research_only else 'daily'
     stage='checkpoint'
     result=None
+    v6_result=None
     v5.health(args.output,mode,stage,'running')
     try:
         p=args.output/'state.json'
@@ -149,6 +150,10 @@ def execute(args):
             v5.health(args.output,mode,stage,'running')
             atomic(args.output/'latest.md',report(state))
             atomic(args.output/'dashboard.html',dashboard.render(state))
+            if not args.no_context:
+                stage='v6_research'
+                v5.health(args.output,mode,stage,'running')
+                v6_result=v6.forward(args.output,history)
         if not args.no_context:
             stage='research'
             v5.health(args.output,mode,stage,'running')
@@ -158,6 +163,15 @@ def execute(args):
                 ledger_path=args.output/'v4_intelligence.json'
                 if ledger_path.exists():
                     result['v5_signal_review']=v5.signal_review(json.loads(ledger_path.read_text()))
+        if v6_result is not None:
+            result=result or {}
+            result['v6']=v6_result
+        elif result is not None and (args.output/'research_latest.json').exists():
+            # Research-only snapshots do not advance the V6 accounts.
+            p6=args.output/'v6_research.json'
+            if p6.exists():
+                x6=json.loads(p6.read_text())
+                result['v6']={'status':'isolated_forward_research','last_date':x6['last_date'],'regime':x6['plans']['adaptive']['regime'],'accounts':[{'policy':k.split(':')[0],**v6.summary(a)} for k,a in x6['accounts'].items()]}
         stage='final_reports'
         operational=v5.health(args.output,mode,stage,'running',snapshot=result)
         if state is not None:
