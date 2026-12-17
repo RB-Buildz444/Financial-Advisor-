@@ -1,5 +1,9 @@
 """Alternative endpoint comparison; network failures are unverified, never a pass."""
-import argparse,json,time,tempfile
+import argparse,json,time,tempfile,csv,io,math
+from urllib.request import Request,urlopen
+from urllib.parse import urlencode
+from advisor import market_integrity as mi
+from validation_v8 import file_hash
 from pathlib import Path
 from advisor import v10,v8,v9
 from validation_v8 import load_market
@@ -26,6 +30,25 @@ def yahoo(first):
                 if attempt==0: time.sleep(2)
     return out
 
+def stooq(first):
+    out={}; errors={}
+    for symbol in sorted(first):
+        url='https://stooq.com/q/d/l/?'+urlencode(dict(s=symbol.lower()+'.us',d1='20050103',d2='20251231',i='d'))
+        for attempt in range(2):
+            try:
+                with urlopen(Request(url,headers={'User-Agent':'Financial-Advisor research/10.2'}),timeout=5) as response:
+                    raw=response.read(4_000_000).decode('utf-8-sig')
+                reader=csv.DictReader(io.StringIO(raw))
+                if not reader.fieldnames or not {'Date','Close'}<=set(reader.fieldnames): raise ValueError('unexpected CSV schema or access challenge')
+                rows=[dict(date=r['Date'],c=float(r['Close'])) for r in reader]
+                if not rows or any(not math.isfinite(r['c']) or r['c']<=0 for r in rows): raise ValueError('empty or invalid prices')
+                out[symbol]=sorted(rows,key=lambda r:r['date']); break
+            except Exception as exc:
+                errors[symbol]=type(exc).__name__+': '+str(exc)[:120]
+                if attempt==0: time.sleep(.5)
+        if symbol in out: errors.pop(symbol,None)
+    return out,errors
+
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--prices',type=Path,required=True)
     p.add_argument('--second-source',type=Path); p.add_argument('--output',type=Path,required=True)
@@ -33,13 +56,16 @@ def main():
     providers={}; errors={}
     try: providers['Yahoo_adjusted']=yahoo(first)
     except Exception as exc: providers['Yahoo_adjusted']={}; errors['Yahoo_adjusted']=type(exc).__name__
+    providers['Stooq_candidate'],errors['Stooq_candidate']=stooq(first)
     if a.second_source:
         providers['supplied_independent_candidate']=json.loads(a.second_source.read_text())
-    report=v10.compare_providers(first,providers)
+    report={'providers':{k:mi.adjacent_comparison(first,v) for k,v in providers.items()},
+        'primary_sha256':file_hash(a.prices),'scope':'fixed_20_only',
+        'independent_upstream_proven':False,'corporate_actions_independently_verified':False,'promotion_authorized':False}
     report['coverage']={k:len(v) for k,v in providers.items()}
     report['missing_symbols']={k:sorted(set(first)-set(v)) for k,v in providers.items()}
     report.update(errors=errors,previous_stooq_status='V9 unverified; all 20 requests failed',
-        note='Yahoo may overlap primary upstream; adjusted total returns can legitimately differ on dividend dates.')
+        note='Yahoo and Stooq may overlap primary upstream; provider lineage and action conventions need independent review. Fixed-20 matches do not certify the dynamic universe.')
     v8.atomic_json(a.output,report)
     print('V10 data audit',json.dumps({s:r['status'] for s,r in report['providers'].items()}),flush=True)
 if __name__=='__main__': main()

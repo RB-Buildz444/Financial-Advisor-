@@ -7,6 +7,7 @@ from pathlib import Path
 from datetime import datetime,timezone
 from advisor import v10,v8,v9,engine,data,financial_accuracy as fa
 from validation_v8 import file_hash
+from advisor import market_integrity as mi
 
 PRICES='0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba'
 MEMBERS='bcf51260bc24cba1be9fe436ee86f10867587bdb69ce251f3060d63db64354aa'
@@ -83,18 +84,20 @@ def load_market(root,end='2025-12-31'):
                 try: rates[row.get('observation_date',row.get('DATE'))]=float(row['DGS3MO'])/100
                 except (ValueError,TypeError,KeyError): continue
     # Explicit verified cash payout / last marked value ratios, if supplied. Never infer a payout from disappearance.
-    settlements={}
+    settlements,settlement_records=mi.cash_events(df,dates,excluded)
     eventpath=root/'settlements.json'
     if eventpath.exists():
         for event in json.loads(eventpath.read_text()):
             if not event.get('source'): raise ValueError('Settlement requires provenance')
-            settlements[(event['date'],event['ticker'])]=float(event['payout_ratio'])
+            key=(event['date'],event['ticker'])
+            if key in settlements: raise ValueError('Duplicate settlement event')
+            settlements[key]=float(event['payout_ratio'])
     market=v10.Market(dates,columns,membership,settlements,rates,excluded)
     return market,dict(historical_labels=len(membership),priced_labels=len(set(membership)&set(columns)),
         missing_labels=sorted(set(membership)-set(columns)),excluded_recycled=sorted(excluded),
         former_labels=sum(all(b is not None and b<=dates[-1] for _,b in spans) for spans in membership.values()),
         member_count_first=len(market.members(0)),member_count_last=len(market.members(len(dates)-1)),
-        explicit_settlements=len(settlements),cash_rate_observations=len(rates),
+        explicit_settlements=len(settlements),settlement_evidence=settlement_records,cash_rate_observations=len(rates),
         corporate_action_rows=int(len(actions)),corporate_action_rows_checked=action_checked,
         large_adjusted_price_moves=flagged_prices,corporate_actions_independently_verified=False,
         exit_gap_metadata_rows=len(pd.read_csv(root/'exit_gaps.csv')),survivorship_bias_resolved=False,
@@ -128,10 +131,10 @@ def main():
     start=v10.WARMUP; stop=len(m.days)
     if a.quick: start=max(start,stop-378)
     identity={'engine':{s:file_hash(Path(__file__).parent/s) for s in
-        ('advisor/v10.py','advisor/v7.py','advisor/engine.py','advisor/v3.py','advisor/financial_accuracy.py','validation_v10.py')},
+        ('advisor/v10.py','advisor/v7.py','advisor/engine.py','advisor/v3.py','advisor/financial_accuracy.py','advisor/market_integrity.py','validation_v10.py')},
         'inputs':{s:file_hash(a.root/s) for s in ('prices.parquet','membership_intervals.parquet','recycled_tickers.csv','no_trade_days.csv','exit_gaps.csv','rates.csv','settlements.json') if (a.root/s).exists()},
-        'start':start,'stop':stop,'quick':a.quick,'schema':2,'financial_accuracy':fa.VERSION}
-    path=a.output.with_name('checkpoint-v10.1.json')
+        'start':start,'stop':stop,'quick':a.quick,'schema':3,'financial_accuracy':fa.VERSION,'market_integrity':'10.2'}
+    path=a.output.with_name('checkpoint-v10.2.json')
     archive=Archive(identity) if a.remote else None
     if archive: v9.recover(path,archive)
     doc=json.loads(path.read_text()) if path.exists() else {'version':v8.VERSION,'identity':identity,'rows':{},'checksum':v8.digest({})}
@@ -164,8 +167,10 @@ def main():
         if control in rows: evaluations[key]=v10.critic(row,rows[control])
     # Keep the old tournament separate; comparable execution requires same engine/data.
     audit=json.loads(a.audit.read_text()) if a.audit and a.audit.exists() else None
+    if audit and audit.get('primary_sha256')!=identity['inputs']['prices.parquet']:
+        raise ValueError('Audit dataset mismatch')
     release=fa.release_gate(audit,[row for key,row in rows.items() if key!='walk_forward'])
-    result=dict(financial_release=release,invalidated_revisions=fa.INVALID_REVISIONS,coverage=coverage,identity=identity,experiments=rows,evaluations=evaluations,
+    result=dict(market_data_audit=audit,financial_release=release,invalidated_revisions=fa.INVALID_REVISIONS,coverage=coverage,identity=identity,experiments=rows,evaluations=evaluations,
         unrestricted_spy_return=float(m.columns['SPY'][1][stop-1]/m.columns['SPY'][0][start]-1),
         prior_tournament={'version':'V8','simulations':1008,'run_id':50115527983,'reused_as_prior_evidence':True},
         promotion_authorized=False,holdout='prospective_only',status='diagnostic_only_unverified_market_data')
