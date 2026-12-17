@@ -1,4 +1,4 @@
-"""V11.9 conservative public research quality, no execution or promotion."""
+"""V11.9.1 conservative public research quality, no execution or promotion."""
 import re, math
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -89,7 +89,7 @@ def case_timelines(rows):
             coverage='observed_metadata_only_not_complete_docket',outcome_verified=False))
     return out
 
-def followup_symbol(rows,exclude,now):
+def followup_symbol(rows,exclude,now,previous=()):
     """One additional issuer scan, chosen from recently observed cases, not an assumed outcome."""
     candidates={}
     for r in rows:
@@ -99,7 +99,15 @@ def followup_symbol(rows,exclude,now):
         for s in r['direct_candidates']:
             if s not in exclude and s in v11.COMPANIES:
                 candidates[s]=max(candidates.get(s,seen),seen)
-    return min(candidates,key=lambda s:(candidates[s],s)) if candidates else None
+    last={}
+    for run in previous:
+        for s in candidates:
+            h=run.get('sources',{}).get('courtlistener_'+s,{})
+            if h.get('status') in ('ok_bounded','empty_response','partial_parse'):
+                stamp=v11.stamp(run['collected_at'])
+                last[s]=max(last.get(s,stamp),stamp)
+    candidates={s:d for s,d in candidates.items() if s not in last or now-last[s]>=timedelta(days=3)}
+    return min(candidates,key=lambda s:(last.get(s,candidates[s]-timedelta(days=365)),s)) if candidates else None
 
 def health_audit(health,fresh,now,previous=()):
     dates=defaultdict(list)
@@ -113,7 +121,7 @@ def health_audit(health,fresh,now,previous=()):
                    if p.get('sources',{}).get(name,{}).get('status') in ('ok_bounded','ok_current_directory','empty_response')),None)
         latest=max(dates.get(source,[]),default=None)
         old=bool(latest and (now.date()-date.fromisoformat(latest)).days>30 and not name.startswith('historical'))
-        out[name]=dict(status=status,attention=status in ('unavailable','partial_parse','partial','not_configured','unknown') or old,
+        out[name]=dict(status=status,attention=status in ('unavailable','partial_parse','partial','not_configured','unknown','deferred') or old,
             last_success_at=now.isoformat() if status in ('ok_bounded','ok_current_directory','empty_response') else last,
             newest_retained_family_date=latest,older_than_30_days=old,
             empty_is_not_outage=status=='empty_response',coverage='bounded_source_family_not_exhaustive')
@@ -165,6 +173,33 @@ def topic_summary(observations):
                  status='small_sample' if len(v)<30 else 'descriptive_only_not_independent')
             for (t,n),v in sorted(groups.items())]
 
+def completed_today(previous,name,now):
+    return any(p['collected_at'][:10]==now.date().isoformat() and
+               p.get('sources',{}).get(name,{}).get('status') in ('ok_bounded','empty_response')
+               for p in previous)
+
+def substantive_signature(row):
+    """Only source-reported facts, not registry aliases, scoring or parser schema."""
+    return v11.digest([row.get(k) for k in ('title','published_at','published_date','stage','upcoming_date')])
+
+def classify_changes(previous,fresh):
+    known=defaultdict(set);revisions=set()
+    for r in previous:
+        known[r['id']].add(substantive_signature(r));revisions.add(r['revision'])
+    new=set();meaningful=set();metadata=set()
+    for r in fresh:
+        key=r['id']
+        if r['revision'] in revisions:continue
+        if key not in known:new.add(key)
+        elif substantive_signature(r) not in known[key]:meaningful.add(key)
+        else:metadata.add(key)
+    return dict(new_event_ids=len(new),meaningful_updated_event_ids=len(meaningful-new),
+                metadata_only_event_ids=len(metadata-new-meaningful))
+
+def historical_events(rows):
+    # One study per source event; earliest retained backfill avoids using later edits.
+    return earliest([r for r in rows if r.get('collection_mode')=='historical_backfill'])
+
 def historical_windows_done(previous,now):
     for p in previous:
         if p['collected_at'][:10]!=now.date().isoformat():continue
@@ -175,7 +210,7 @@ def historical_windows_done(previous,now):
 def report(rows,issuers,assessments,health,fresh,now,observations,previous=()):
     groups=duplicate_candidates(rows); evidence=evidence_quality(rows,issuers,groups,assessments)
     checks=health_audit(health,fresh,now,previous)
-    return dict(version='11.9',events=len(rows),duplicate_candidate_groups=groups,
+    return dict(version='11.9.1',events=len(rows),duplicate_candidate_groups=groups,
         cases=case_timelines(rows),evidence=evidence,source_health=checks,
         market_observations=len(observations),topic_reactions=topic_summary(observations),
         metrics=dict(entity_status_counts=dict(Counter(x['status'] for e in evidence for x in e['entities'])),

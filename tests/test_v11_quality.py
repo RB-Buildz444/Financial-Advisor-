@@ -43,6 +43,44 @@ class QualityTests(unittest.TestCase):
         x=q.health_audit({'sec':{'status':'unavailable'},'ftc':{'status':'empty_response'}},[],NOW,[p])
         self.assertTrue(x['sec']['attention']);self.assertIsNotNone(x['sec']['last_success_at'])
         self.assertFalse(x['ftc']['attention'])
+    def test_metadata_changes_not_new_events(self):
+        a=event();b=dict(a,match_evidence={},revision='metadata')
+        c=event(title='Microsoft Corporation settlement reported')
+        x=q.classify_changes([a],[a,b,c,event(key='new')])
+        self.assertEqual(x,dict(new_event_ids=1,meaningful_updated_event_ids=1,metadata_only_event_ids=0))
+        self.assertEqual(q.classify_changes([a],[b])['metadata_only_event_ids'],1)
+    def test_historical_dedup(self):
+        a=event();a['collection_mode']='historical_backfill'
+        b=dict(a,revision='later',first_seen_at=(NOW+timedelta(days=1)).isoformat())
+        self.assertEqual(q.historical_events([b,a]),{a['id']:a})
+    def test_completed_queries_and_followup(self):
+        a=event(source='courtlistener',case_id='123')
+        p={'collected_at':NOW.isoformat(),'sources':{'courtlistener_MSFT':{'status':'ok_bounded'}}}
+        self.assertTrue(q.completed_today([p],'courtlistener_MSFT',NOW))
+        self.assertFalse(q.completed_today([p],'courtlistener_MSFT',NOW+timedelta(days=1)))
+        self.assertIsNone(q.followup_symbol([a],set(),NOW,[p]))
+    def test_provider_cooldown_and_budget(self):
+        from collect_v11 import Fetch,DeferredSource
+        from urllib.error import HTTPError
+        from unittest.mock import patch
+        f=Fetch(now=NOW)
+        url='https://www.courtlistener.com/api/rest/v4/search/'
+        error=HTTPError(url,429,'rate limit',{'Retry-After':'600'},None)
+        with patch('collect_v11.build_opener') as opener:
+            opener.return_value.open.side_effect=error
+            with self.assertRaises(DeferredSource) as cm:f.get(url,'courtlistener')
+            self.assertEqual(cm.exception.reason,'rate_limited')
+            with self.assertRaises(DeferredSource) as cm2:f.get(url+'?q=2','courtlistener')
+            self.assertEqual(cm2.exception.reason,'provider_cooldown')
+            self.assertEqual(opener.return_value.open.call_count,1)
+            self.assertEqual(f.requests,1)
+        prev=[{'sources':{'supreme_court':{'retry_at':cm.exception.retry_at}}}]
+        g=Fetch(now=NOW,previous_health=prev)
+        with self.assertRaises(DeferredSource):g.get(url,'courtlistener')
+        self.assertEqual(g.requests,0)
+        g.provider_requests['fda']=g.LIMITS['fda']
+        with self.assertRaises(DeferredSource):g.get('https://api.fda.gov/test','fda')
+        self.assertEqual(g.requests,0)
     def test_report_no_promotion(self):
         a=event();x=q.report([a],{}, {a['id']:v11.assess(a)}, {}, [a],NOW,[])
         self.assertFalse(x['promotion_authorized']);self.assertEqual(x['events'],1)
