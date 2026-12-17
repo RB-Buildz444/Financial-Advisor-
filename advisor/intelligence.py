@@ -2,7 +2,7 @@
 Untrusted text is never executed or used as an order instruction.
 """
 from datetime import timedelta
-from . import context
+from . import context, market_intelligence
 
 TOPICS={'momentum':'cross sectional stock momentum transaction costs',
         'risk':'portfolio diversification volatility risk allocation',
@@ -50,6 +50,7 @@ def enrich(output,snapshot,state=None,now=None,slow=True):
     if slow:
         snapshot['literature']=context.cached('literature',literature,now,output/'cache',7*86400)
     snapshot['analysts']=analysts(snapshot,state)
+    market_intelligence.enrich(output,snapshot,now)
     context.atomic_json(output/'research_latest.json',snapshot)
     context.atomic_json(output/'research'/(now.strftime('%Y-%m-%dT%H%M%SZ')+'-analysts.json'),snapshot)
     return snapshot
