@@ -1,0 +1,32 @@
+name: V5 real historical validation (isolated)
+on:
+  push:
+    branches: ['validation/v5-real-history']
+permissions:
+  contents: read
+jobs:
+  historical:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install analysis dependencies
+        run: python -m pip install pandas pyarrow pandas-market-calendars
+      - name: Run actual historical engine with public research data
+        run: |
+          set -euo pipefail
+          if curl --fail --location --silent --show-error --max-time 150 -o /tmp/market-prices.parquet https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet && python -m validation_real_history parquet; then
+            echo 'Real-data validation completed'
+          else
+            echo 'Primary dataset failed; attempting older Kaggle archive (2008 only if coverage permits)'
+            curl --fail --location --silent --show-error --max-time 150 -o /tmp/market-kaggle.zip https://www.kaggle.com/api/v1/datasets/download/borismarjanovic/price-volume-data-for-all-us-stocks-etfs
+            python -m validation_real_history kaggle
+          fi
+      - name: Ensure no account output written
+        if: always()
+        run: test ! -f output/state.json
