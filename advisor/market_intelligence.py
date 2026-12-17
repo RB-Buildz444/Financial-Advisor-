@@ -5,7 +5,7 @@ from urllib.error import HTTPError, URLError
 from pathlib import PurePosixPath
 import hashlib, json, math, os, re, time
 from xml.etree import ElementTree as ET
-from . import context, influence_analysis, institutional, intelligence_experiments
+from . import context, influence_analysis, institutional, intelligence_experiments, corporate_links
 
 FORMS = {'3','4','5','3/A','4/A','5/A','8-K','8-K/A','DEF 14A','SC 13D','SC 13G','SC 13D/A','SC 13G/A','13D','13G','13D/A','13G/A'}
 HORIZONS=(1,5,30,90)
@@ -252,6 +252,12 @@ def enrich(output,snapshot,now,history=None):
         key=(row['manager_cik'],row['period'])
         if key not in latest or row['published_at']>latest[key]['published_at']: latest[key]=row
     changes=institutional.changes(list(latest.values()))
+    link_source=context.cached('official-corporate-links',lambda t:corporate_links.collect(t,list(ledger['filings'].values())),now,output/'cache',21600)
+    snapshot['official_corporate_links']=link_source
+    links=ledger.setdefault('corporate_link_candidates',{})
+    for row in link_source.get('data',{}).get('links',[]):
+        key=row['filing_id']+':'+row['from_symbol']+':'+row['to_symbol']
+        links.setdefault(key,{**row,'first_seen_at':now.isoformat()})
     reviewed=intelligence_experiments.evidence(output,now)
     intel=snapshot['market_intelligence']
     intel.update(institutional_changes=changes,official_publications=list(official.values()),
@@ -260,5 +266,7 @@ def enrich(output,snapshot,now,history=None):
         words_vs_actions=intelligence_experiments.compare_words(reviewed,network['capital_events']),
         opportunity_candidates=intelligence_experiments.discover(network,changes,reviewed,set(context.STOCKS)),
         event_experiment=intelligence_experiments.advance(ledger,history,now))
+    intel['corporate_link_candidates']=list(links.values())
+    intel['opportunity_candidates'].extend({'symbol':r['to_symbol'],'origin':r['from_symbol'],'source_url':r['source_url'],'status':r['status']} for r in list(links.values())[-100:] if r['to_symbol'] not in context.STOCKS)
     context.atomic_json(path,ledger)
     return snapshot
