@@ -4,7 +4,9 @@ from statistics import mean
 import math
 
 START = 100.0
-COST = 0.001
+BASE_COST = 0.001
+SLIPPAGE = 0.0005
+COST = BASE_COST + SLIPPAGE
 MAX_WEIGHT = 0.80
 MAX_DRAWDOWN = 0.20
 BENCHMARK = 'SPY'
@@ -73,12 +75,13 @@ def mark(a):
         a['halted'] = True
 
 
-def step(a, history, i, desired=None):
+def step(a, history, i, desired=None, cost_rate=COST):
     """Close-to-close: old holding gaps to open, fill prior decision, then mark close.
 
     Values are synthetic adjusted-price exposure, not executable broker shares.
     Rebase ratios within the same data snapshot to avoid share-count restatements.
     """
+    if not 0<=cost_rate<1: raise ValueError('Invalid modeled cost')
     old = a['asset']
     if old != CASH:
         bars = history[old]
@@ -88,19 +91,19 @@ def step(a, history, i, desired=None):
     fills = []
     if desired is not None and (desired != old or (old != CASH and a['holding'] > equity(a)*MAX_WEIGHT + 1e-9)):
         if old != CASH and old != desired:
-            gross = a['holding']; fee = gross * COST
+            gross = a['holding']; fee = gross * cost_rate
             a['cash'] += gross - fee; a['holding'] = 0.; a['asset'] = CASH
             a['costs'] += fee; a['trades'] += 1
             fills.append({'side':'SELL','symbol':old,'notional':gross,'cost':fee,'open':history[old][i]['o']})
         if desired != CASH:
             delta = (MAX_WEIGHT * equity(a) - a['holding'])
             if delta > 0 and desired != old:
-                gross = min(delta/(1+MAX_WEIGHT*COST), a['cash']/(1+COST)); fee = gross*COST
+                gross = min(delta/(1+MAX_WEIGHT*cost_rate), a['cash']/(1+cost_rate)); fee = gross*cost_rate
                 a['cash'] -= gross+fee; a['holding'] += gross; a['asset'] = desired
                 a['costs'] += fee; a['trades'] += 1
                 fills.append({'side':'BUY','symbol':desired,'notional':gross,'cost':fee,'open':history[desired][i]['o']})
             elif delta < -1e-9:
-                gross = -delta/(1-MAX_WEIGHT*COST); fee = gross*COST
+                gross = -delta/(1-MAX_WEIGHT*cost_rate); fee = gross*cost_rate
                 a['holding'] -= gross; a['cash'] += gross-fee
                 a['costs'] += fee; a['trades'] += 1
                 fills.append({'side':'SELL','symbol':desired,'notional':gross,'cost':fee,'open':history[desired][i]['o']})
@@ -113,10 +116,10 @@ def step(a, history, i, desired=None):
     return fills
 
 
-def simulate(s, history, start, stop):
+def simulate(s, history, start, stop, cost_rate=COST):
     a = account()
     for i in range(start, stop):
-        step(a, history, i, target(s, history, i-1))
+        step(a, history, i, target(s, history, i-1),cost_rate=cost_rate)
     ret = equity(a)/START-1
     return {'return':ret,'drawdown':a['max_drawdown'],'trades':a['trades'],
             'score':ret-a['max_drawdown'], 'costs':a['costs']}

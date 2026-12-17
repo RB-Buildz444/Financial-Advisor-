@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 
-SYMBOLS = ('SPY','QQQ','IWM','DIA','TLT','GLD','XLF','XLV','XLE','XLK','XLP','XLU')
+SYMBOLS = ('SPY','QQQ','IWM','DIA','TLT','GLD','XLF','XLV','XLE','XLK','XLP','XLU','AAPL','MSFT','AMZN','GOOGL','NVDA','JPM','WMT','XOM')
 ET = ZoneInfo('America/New_York')
 
 
@@ -73,3 +73,30 @@ def collect(now=None):
     for sym in SYMBOLS:
         if any(d not in by[sym] for d in dates): raise RuntimeError(f'Incomplete series: {sym}')
     return {s:[by[s][d] for d in dates] for s in SYMBOLS}, feed
+
+
+def collect_cached(cache,now=None):
+    """Reuse a validated same-session snapshot; refresh full adjusted history
+    on each new session to avoid mixing corporate-action adjustments.
+    """
+    from .context import atomic_json
+    now=now or datetime.now(timezone.utc)
+    expected=expected_session(now)
+    feed=os.environ.get('ALPACA_FEED','iex')
+    if feed not in ('iex','sip'): raise ValueError('Unsupported feed')
+    path=cache/('daily-'+feed+'.json')
+    if path.exists():
+        try:
+            obj=json.loads(path.read_text())
+            h=obj['history']; dates=[b['date'] for b in h['SPY']]
+            if (obj['session']==expected and obj['feed']==feed and set(h)==set(SYMBOLS)
+                and len(dates)>=499 and dates[-1]==expected and dates==sorted(set(dates))
+                and all([b['date'] for b in bars]==dates and all(
+                all(math.isfinite(b[k]) and b[k]>0 for k in ('o','h','l','c','v'))
+                and b['l']<=min(b['o'],b['c']) and b['h']>=max(b['o'],b['c'])
+                for b in bars) for bars in h.values())):
+                return h,feed
+        except (OSError,ValueError,KeyError,TypeError): pass
+    h,feed=collect(now)
+    atomic_json(path,{'session':expected,'feed':feed,'history':h})
+    return h,feed

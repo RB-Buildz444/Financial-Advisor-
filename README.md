@@ -1,30 +1,37 @@
-# Financial Advisor — autonomous paper research
+# Financial Advisor — autonomous paper research, v2
 
-Independent experimental portfolio starting with exactly **$100 in simulated capital**. No brokerage orders, funds, or real-money trading.
+A persistent $100 simulated portfolio. No real orders, deposits, brokerage endpoints, or real-money trading.
 
-## Setup
-1. Make this repository private in Settings → General → Danger Zone → Change repository visibility. The market-data workflow deliberately refuses to run in a public repository.
-2. Obtain eligible Alpaca market-data credentials (a paper account is sufficient for eligible IEX access). See https://docs.alpaca.markets/us/reference/stockbars and https://docs.alpaca.markets/us/docs/historical-stock-data-1.
-3. In Settings → Secrets and variables → Actions, add repository secrets ALPACA_API_KEY and ALPACA_API_SECRET. Never commit credentials. Default feed is iex; optional repository variable ALPACA_FEED=sip requires appropriate access. Do not change feeds mid-experiment.
-4. Ensure Actions can write repository contents and main permits the workflow commit. Open Actions → Financial Advisor paper portfolio → Run workflow. Scheduled runs at 02:15 UTC Tuesday–Saturday (9:15/10:15 PM Eastern on the preceding weekday), subject to GitHub delays and minutes.
-5. Read output/latest.md or the Actions summary. output/state.json preserves the account, research and audit history. Never delete the state or reset losses. Respect market-data terms.
+## Public source, private research
+The public repository contains source code and synthetic CI tests only. All portfolio data and market research are private by design. The bundled paper workflow is guarded to run only if the source repository itself is private. To keep the source public, use the separate private runner in **deploy/private-paper.yml** and follow **deploy/SETUP.md**. Never put API credentials in the public repository or publish market data, state, reports, or caches. No public Pages or workflow artifacts are generated. Market data provider terms still apply.
 
-Local (Python 3.12):
-```sh
-python -m pip install -r requirements.txt
-python -m unittest discover -s tests -v
-python -m advisor.run
-```
-Set credentials securely in environment variables before the last command. --output another-directory creates an independent experiment.
+## Research
+- Daily collector: 12 ETFs and eight individual US stocks (20 symbols). Batched adjusted bars, calendar alignment, pagination, bounded retries and same-session cache. Fixed universe must remain constant within an experiment; incomplete data fails closed.
+- Strategy discovery: 43 baseline rules plus up to 24 deterministic, volatility-derived parameter combinations, selected weekly. Rule families: momentum, trend, mean reversion, benchmark and cash. It does not write arbitrary executable strategy code.
+- Historical lab: disjoint 252-session training, 63-session validation and 63-session holdout per selection. The holdout is diagnostic only. Rolling windows overlap across weeks. No future bar is used for a past signal. Double-cost holdout stress is reported separately.
+- Six isolated $100 shadow accounts: adaptive, momentum, trend, mean reversion, risk-limited benchmark and cash. A family can be promoted weekly after at least 60 settled forward sessions if its return-minus-drawdown score beats adaptive/cash by more than two percentage points and it has not halted. This is an experimental heuristic, not statistical proof. Primary account never borrows their capital.
+- Market regime: trailing 60-session benchmark direction and 20-session annualized volatility. Labels are saved, not claims of predictability.
+- Learning: permanent weekly research, complete training results, a persistent strategy library with eligible/rejected/inactive labels, strategy/family changes, decisions, forward outcomes by market regime and promotion history; no retroactive trades for missed runs. New parameter combinations are evaluated from training data, not given automatic trust.
+- Context: Alpaca news metadata and delayed 15-minute observed bars; SEC EDGAR filing-date-filtered company facts including reported revenue, earnings/EPS and assets; FRED vintage-filtered rates, inflation index and unemployment. Optional SEC/FRED credentials/configuration are described in the private runner setup. Missing context is labeled; current research is **not** a historical or execution signal. No NLP sentiment model or intraday order simulation yet.
+- Primary accounting: synthetic fractional exposure; next-session open, 80% maximum target weight, no leverage/shorting/options, 0.10% modeled transaction friction plus 0.05% modeled slippage per dollar traded, permanent drawdown halt at 20% (not guaranteed loss cap). The unrestricted SPY comparison ignores costs and is not risk matched.
+- Reports: Markdown, JSON ledger, independent research snapshots and standalone HTML dashboard with growth chart, daily P/L, rankings, fills, regime and source coverage.
+- Checkpoint is written atomically; missing checkpoint with existing report and universe/feed changes are refused. Never reset losses. An existing experiment using the old 12-symbol universe needs an explicitly separate output directory, not an automatic migration.
 
-## Engine
-- Collector batches 12 liquid US ETFs and about three years of adjusted daily bars, retries transient failures, paginates, checks calendar and rejects stale or missing data.
-- Strategy search explores 43 fixed parameter combinations across momentum, trend, mean reversion, benchmark and cash. Selection is weekly; holding periods are unrestricted across daily sessions.
-- Historical lab uses 252 training sessions followed by 126 validation sessions. Rank by return minus drawdown; validation is used for selection, not an independent final test. Forward performance is the meaningful experiment.
-- Portfolio starts at $100 once. Synthetic fractional notional, 80% maximum target exposure, no leverage, shorting, options, deposits or withdrawals. Holdings can drift between fills. Modeled transaction costs 0.1% per dollar traded. Signals execute at the next session open; missed sessions do not generate invented decisions.
-- Risk circuit breaker permanently halts new exposure after a 20% peak-to-trough drawdown, liquidating at a modeled open. This is not a guaranteed loss cap.
-- Learning retains weekly rankings and forward decisions. Statistical adaptive search, not an LLM that writes its own code.
-- Reports retain equity, returns, cash, exposure, costs, risk, SPY and cash comparisons and audit events. The SPY benchmark has no modeled fees and is not risk-matched.
+## Run locally (optional)
+Python 3.12, eligible Alpaca market-data keys in ALPACA_API_KEY and ALPACA_API_SECRET environment variables. Optional FRED_API_KEY and SEC_USER_AGENT (name/contact email, as required by SEC). Feed ALPACA_FEED defaults to iex. Use your own private output directory.
+    python -m pip install -r requirements.txt
+    python -m unittest discover -s tests -v
+    python -m advisor.run
+    python -m advisor.run --research-only
+    python -m advisor.run --no-context
+
+Research-only does not update the primary ledger or generate trades. Daily runs use a completed market session; first run records a decision, not an invented historical fill. Run after 9 PM Eastern. See output/latest.md, output/dashboard.html and output/state.json.
 
 ## Limitations
-Daily-bar ETF research only, not a finished all-market platform or personalized advice. Synthetic tests do not establish profitable performance. Live data authentication and scheduling require validation. Adjusted-price exposure approximates dividends and splits; IEX bars differ from market-wide executable quotes. No taxes, depth, actual fees, cash interest, or broker order restrictions modeled. Data revisions and fixed-universe selection bias remain. Future work: point-in-time news, earnings, macro data, wider universe, walk-forward testing, competing forward accounts, intraday data, and forward-performance-aware promotion. No brokerage order endpoints.
+Synthetic tests and backtests are not evidence of profit. Fixed-universe selection bias, overlapping rolling holdouts, adjusted-price approximations, IEX coverage gaps, data revisions, lack of market depth, taxes and executable quotes remain. No live provider authentication has been validated by synthetic tests. Source coverage and intraday research are not autonomous news-driven trading. The simulator is an educational research project, not personalized financial advice.
+
+Provider references:
+- https://docs.alpaca.markets/us/reference/stockbars
+- https://docs.alpaca.markets/us/reference/news-3
+- https://www.sec.gov/search-filings/edgar-application-programming-interfaces
+- https://fred.stlouisfed.org/docs/api/fred/series_observations.html

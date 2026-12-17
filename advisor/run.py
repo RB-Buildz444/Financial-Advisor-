@@ -4,7 +4,8 @@ from pathlib import Path
 from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
-from .data import collect
+from .data import collect_cached
+from . import lab, context, dashboard
 
 
 def atomic(path, content):
@@ -31,23 +32,38 @@ def run_cycle(history, state=None, feed='fixture'):
     prev=state['last_date']
     if prev == dates[-1]: return state
     if prev and prev not in dates: raise ValueError('Checkpoint absent from market history; refusing to reset')
+    lab.init(state,dates[-1])
     if prev:
         for i in range(dates.index(prev)+1,last+1):
             pending=state['pending']; desired=pending['target'] if pending else None
             fills=e.step(state['account'],history,i,desired)
+            lab.advance(state,history,i)
             state['pending']=None
             state['benchmark']*=history[e.BENCHMARK][i]['c']/history[e.BENCHMARK][i-1]['c']
             state['events'].append({'date':dates[i],'kind':'settlement','fills':fills,'equity':e.equity(state['account']),
                                     'benchmark':state['benchmark'],'missed_session':i!=last,'order':pending})
     week=datetime.fromisoformat(dates[-1]).isocalendar()[:2]
-    if state['strategy'] is None or tuple(state.get('selection_week',[]))!=week:
-        strategy, research=e.search(history,len(dates))
+    state['market_regime']=lab.regime(history,last)
+    state['opportunities']=lab.opportunities(history,last)
+    if state['strategy'] is None or tuple(state.get('selection_week',[]))!=week or 'primary_policy' not in state:
+        winner,research,info=lab.discover(history,len(dates))
+        info['stress_holdout']=e.simulate(winner,history,len(dates)-63,len(dates),cost_rate=e.COST*2)
+        lab.record_library(state,research,info,dates[-1])
+        lab.configure(state,winner,info)
+        policy=lab.choose_policy(state)
+        strategy=e.Strategy(**state['experiments'][policy]['strategy'])
+        if state.get('primary_policy')!=policy:
+            state['promotion_history'].append({'date':dates[-1],'from':state.get('primary_policy'),'to':policy,
+                'scores':{k:lab.score(x) for k,x in state['experiments'].items()}})
+        state['primary_policy']=policy
         state['strategy']=asdict(strategy); state['selection_week']=list(week)
-        state['research'].append({'date':dates[-1],'selected':strategy.name,'candidates':research})
+        state['research'].append({'date':dates[-1],'selected':strategy.name,'candidates':research,'lab':info})
+    lab.signal(state,history,last)
     strategy=e.Strategy(**state['strategy']); a=state['account']
     desired=e.CASH if a['halted'] else e.target(strategy,history,last)
     pending={'signal_date':dates[-1],'target':desired,'strategy':strategy.name,
-             'reason':'drawdown circuit breaker' if a['halted'] else 'validated rule; next available session open'}
+             'reason':'drawdown circuit breaker' if a['halted'] else 'validated rule; next available session open',
+             'market_regime':state['market_regime'],'policy':state['primary_policy']}
     state['pending']=pending; state['last_date']=dates[-1]
     state['events'].append({'kind':'decision','date':dates[-1],**pending,'equity':e.equity(a),'benchmark':state['benchmark']})
     return state
@@ -71,19 +87,39 @@ def report(state):
         else:
             lines.append(f'- {event["date"]}: {len(event["fills"])} simulated fill(s); balance ${event["equity"]:.4f}'+ (' (catch-up)' if event['missed_session'] else '')+'.')
             for f in event['fills']: lines.append(f'  - {f["side"]} {f["symbol"]}: ${f["notional"]:.4f} notional; ${f["cost"]:.4f} cost.')
+    lines += lab.report_lines(state)
+    info=state['research'][-1].get('lab',{})
+    if 'stress_holdout' in info:
+        lines.append(f'**Double-cost holdout stress:** {info["stress_holdout"]["return"]:+.2%} return.')
     lines += ['', 'Simulation only. Adjusted-price returns and IEX/SIP bars are not executable quotes. No real orders, taxes, guaranteed returns, or personalized financial advice.',
-              'Validation is used for strategy selection, not an independent final test. Forward results are the meaningful experiment.']
+              'Validation selects rules; the later holdout is diagnostic only. Rolling holdouts overlap; forward performance is the meaningful experiment.']
     return '\n'.join(lines)+'\n'
 
 
 def main():
-    parser=argparse.ArgumentParser(); parser.add_argument('--output',type=Path,default=Path('output')); args=parser.parse_args()
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--output',type=Path,default=Path('output'))
+    parser.add_argument('--research-only',action='store_true',help='Collect context without settling or generating paper trades')
+    parser.add_argument('--no-context',action='store_true',help='Daily portfolio only')
+    args=parser.parse_args()
+    if args.research_only and args.no_context: parser.error('Conflicting modes')
     p=args.output/'state.json'
     if not p.exists() and (args.output/'latest.md').exists(): raise RuntimeError('Missing state; refusing to reset portfolio')
     state=json.loads(p.read_text()) if p.exists() else None
-    history,feed=collect(); state=run_cycle(history,state,feed)
-    atomic(p,json.dumps(state,indent=2,allow_nan=False)+'\n')
-    atomic(args.output/'latest.md',report(state))
-    print(report(state))
+    if not args.research_only:
+        history,feed=collect_cached(args.output/'cache')
+        state=run_cycle(history,state,feed)
+        atomic(p,json.dumps(state,indent=2,allow_nan=False)+'\n')
+        atomic(args.output/'latest.md',report(state))
+        atomic(args.output/'dashboard.html',dashboard.render(state))
+    result=None
+    if not args.no_context:
+        result=context.collect_context(args.output,include_slow=not args.research_only)
+    if state is not None and result is not None:
+        atomic(args.output/'dashboard.html',dashboard.render(state,result))
+    if not args.research_only:
+        print(report(state))
+    else:
+        print('Research snapshot collected; no portfolio changes.')
 
 if __name__=='__main__': main()

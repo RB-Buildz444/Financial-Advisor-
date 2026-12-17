@@ -1,0 +1,81 @@
+# Copy to .github/workflows/paper.yml in a separate PRIVATE repository.
+name: Financial Advisor private runner
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Daily portfolio or research only
+        type: choice
+        options: [daily, research]
+        default: daily
+  schedule:
+    - cron: '15 2 * * 2-6'
+    - cron: '15 15,17,19,21 * * 1-5'
+permissions:
+  contents: write
+concurrency:
+  group: financial-advisor-private
+  cancel-in-progress: false
+jobs:
+  paper:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Verify private destination and pinned public source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_REF: ${{ vars.ADVISOR_SOURCE_REF }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          test "$GITHUB_REPOSITORY" != 'RB-Buildz444/Financial-Advisor-'
+          [[ "$SOURCE_REF" =~ ^[a-f0-9]{40}$ ]] || { echo 'Set ADVISOR_SOURCE_REF to an audited full commit SHA'; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          path: private-state
+      - uses: actions/checkout@v4
+        with:
+          repository: RB-Buildz444/Financial-Advisor-
+          ref: ${{ vars.ADVISOR_SOURCE_REF }}
+          path: advisor-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install and test pinned source
+        working-directory: advisor-source
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+      - name: Update private portfolio or research
+        working-directory: advisor-source
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ALPACA_FEED: ${{ vars.ALPACA_FEED || 'iex' }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [[ "$MODE" == research || "$EVENT_SCHEDULE" == '15 15,17,19,21 * * 1-5' ]]; then
+            python -m advisor.run --output ../private-state/output --research-only
+          else
+            python -m advisor.run --output ../private-state/output
+          fi
+      - name: Save only private output
+        working-directory: private-state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          git config user.name 'financial-advisor[bot]'
+          git config user.email 'financial-advisor[bot]@users.noreply.github.com'
+          for f in output/state.json output/latest.md output/dashboard.html output/research_latest.json output/research; do
+            if [[ -e "$f" ]]; then git add -f -- "$f"; fi
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m 'Update private paper research'
+            git push
+          fi
+          if [[ -f output/latest.md ]]; then cat output/latest.md >> "$GITHUB_STEP_SUMMARY"; fi
