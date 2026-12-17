@@ -60,3 +60,11 @@ class V6Tests(unittest.TestCase):
         self.assertEqual(v6.review(a,b)['status'],'insufficient_forward_data')
         h=fixture()
         self.assertEqual(v6.compare_sources(h,h)['SPY']['discrepancies'],0)
+
+    def test_etf_sensitivity_and_hypothesis_proposals(self):
+        h=fixture()
+        etfs={s:h[s] for s in data.SYMBOLS[:12]}
+        self.assertEqual(v6.continuous(etfs,{'base':.0015},etf_only=True)['universe'],'etf_only')
+        with self.assertRaises(ValueError): v6.continuous(etfs,{'base':.0015})
+        a=v6.account(100); a['account']['halted']=True
+        self.assertEqual(v6.hypotheses(a)[0]['hypothesis'],'test_lower_volatility_target')

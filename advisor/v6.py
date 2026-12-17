@@ -14,8 +14,9 @@ POLICIES=('legacy_momentum','banded_momentum','banded_risk','adaptive','spy_cont
 COSTS={'base':e.COST,'double':2*e.COST,'wide_spread':3*e.COST}
 WARMUP=126
 
-def validate(h):
-    if set(h)!=set(data.SYMBOLS): raise ValueError('Full fixed universe required')
+def validate(h,etf_only=False):
+    expected=set(data.SYMBOLS[:12] if etf_only else data.SYMBOLS)
+    if set(h)!=expected: raise ValueError('Expected complete selected research universe')
     dates=[b['date'] for b in h['SPY']]
     if len(dates)<=WARMUP or dates!=sorted(set(dates)): raise ValueError('Insufficient or unordered sessions')
     for d in dates:
@@ -152,6 +153,23 @@ def review(item,control):
     return {'status':'retirement_candidate' if max(halves)<-.02 else 'continue_research',
             'paired_sessions':len(days),'half_excess':halves,'trade_authorized':False}
 
+def hypotheses(item):
+    """Bounded follow-up research proposals; nothing is auto-promoted or traded."""
+    exits=item['exits']
+    rows=[]
+    if len(exits)>=20:
+        poor=sum(x['excess_dollars']<0 for x in exits)
+        if poor/len(exits)>=.6:
+            rows.append({'hypothesis':'test_slower_exit_or_alternative_entry_filter','evidence':'at least 60% of exit events lagged SPY counterfactual',
+                         'observations':len(exits),'status':'unvalidated_followup'})
+    if len(item['daily'])>=63 and item['account']['costs']/item['start']>=.02:
+        rows.append({'hypothesis':'test_wider_rebalance_band','candidate_bands':[.05,.075],
+                     'evidence':'cumulative modeled fees exceed 2% of initial capital','status':'unvalidated_followup'})
+    if item['account']['halted']:
+        rows.append({'hypothesis':'test_lower_volatility_target','candidate_vol_targets':[.10,.15],
+                     'evidence':'permanent drawdown halt triggered','status':'unvalidated_followup'})
+    return rows
+
 def summary(item):
     a=item['account']; start=item['start']; n=len(item['daily'])
     value=e.equity(a); rs=[r['return'] for r in item['daily']]
@@ -165,10 +183,10 @@ def summary(item):
         'regime_returns':{k:v-1 for k,v in item['regime_growth'].items()},
         'exit_events':len(item['exits']),'full_exits':len(closed),'losing_exit_events':sum(x['net_pnl']<0 for x in item['exits']),
         'worse_than_spy_exit_events':sum(x['excess_dollars']<0 for x in item['exits']),
-        'recent_exits':item['exits'][-10:]}
+        'recent_exits':item['exits'][-10:],'followup_hypotheses':hypotheses(item)}
 
-def continuous(h,costs=None):
-    dates=validate(h); costs=COSTS if costs is None else costs
+def continuous(h,costs=None,etf_only=False):
+    dates=validate(h,etf_only); costs=COSTS if costs is None else costs
     if not costs or any(not 0<=x<1 for x in costs.values()): raise ValueError('Invalid cost scenarios')
     registry={(scenario,policy,start):account(start) for scenario in costs for policy in POLICIES for start in TIERS}
     previous={}; regimes=defaultdict(int)
@@ -182,7 +200,7 @@ def continuous(h,costs=None):
         for (scenario,policy,start),item in registry.items()]
     spy=h['SPY'][-1]['c']/h['SPY'][WARMUP]['o']-1
     return {'status':'historical_diagnostic_only','first':dates[WARMUP],'last':dates[-1],
-        'warmup_sessions':WARMUP,'sessions':len(dates)-WARMUP,'regimes':dict(regimes),'results':rows,
+        'universe':'etf_only' if etf_only else 'fixed_20','warmup_sessions':WARMUP,'sessions':len(dates)-WARMUP,'regimes':dict(regimes),'results':rows,
         'unrestricted_spy_return_before_costs':spy,'cost_rates':costs,
         'limitations':'Fixed surviving universe; ex-post sample choice; adjusted daily prices; no interest, taxes or actual spreads. Permanent risk halt. No evidence of future profit.'}
 
@@ -236,9 +254,10 @@ def forward(output,h):
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('history',type=Path)
-    p.add_argument('--second-source',type=Path); p.add_argument('--output',type=Path)
+    p.add_argument('--etf-only',action='store_true'); p.add_argument('--second-source',type=Path); p.add_argument('--output',type=Path)
     args=p.parse_args(); h=json.loads(args.history.read_text())
-    r=continuous(h)
+    if args.etf_only: h={s:h[s] for s in data.SYMBOLS[:12]}
+    r=continuous(h,etf_only=args.etf_only)
     r['cross_provider_check']=compare_sources(h,json.loads(args.second_source.read_text())) if args.second_source else {'status':'not_supplied'}
     content=json.dumps(r,indent=2,allow_nan=False)
     if args.output: args.output.write_text(content+'\n')
