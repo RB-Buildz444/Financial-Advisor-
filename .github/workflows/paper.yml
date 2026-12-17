@@ -6,7 +6,7 @@ on:
         description: Daily portfolio or research only
         type: choice
         options: [daily, research]
-        default: daily
+        default: research
   schedule:
     - cron: '15 2 * * 2-6'
     - cron: '15 15,17,19,21 * * 1-5'
@@ -17,12 +17,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   paper:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private == true
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == true && vars.ADVISOR_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
@@ -49,7 +49,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           git config user.name 'financial-advisor[bot]'
           git config user.email 'financial-advisor[bot]@users.noreply.github.com'
-          for f in output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/research; do
+          for f in output/operations.json output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/research; do
             if [[ -e "$f" ]]; then git add -f -- "$f"; fi
           done
           if ! git diff --cached --quiet; then

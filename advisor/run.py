@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
 from .data import collect_cached
-from . import lab, context, dashboard, v3, intelligence, capital, v4
+from . import lab, context, dashboard, v3, intelligence, capital, v4, v5
 
 
 def atomic(path, content):
@@ -118,32 +118,54 @@ def main():
     args=parser.parse_args()
     if sum((args.research_only,args.no_context,args.check_data,args.check_sources))>1: parser.error('Conflicting modes')
     if args.check_sources:
-        print(json.dumps(v4.preflight(),allow_nan=False))
+        result=v5.readiness(v4.preflight())
+        print(json.dumps(result,allow_nan=False))
+        if not result['ready']: raise SystemExit(2)
         return
     if args.check_data:
         from .data import collect
         h,feed=collect()
         print(json.dumps({'status':'validated','feed':feed,'symbols':len(h),'sessions':len(h[e.BENCHMARK]),'last_session':h[e.BENCHMARK][-1]['date']},allow_nan=False))
         return
-    p=args.output/'state.json'
-    if not p.exists() and (args.output/'latest.md').exists(): raise RuntimeError('Missing state; refusing to reset portfolio')
-    state=json.loads(p.read_text()) if p.exists() else None
-    if not args.research_only:
-        history,feed=collect_cached(args.output/'cache')
-        state=run_cycle(history,state,feed)
-        atomic(p,json.dumps(state,indent=2,allow_nan=False)+'\n')
-        atomic(args.output/'latest.md',report(state))
-        atomic(args.output/'dashboard.html',dashboard.render(state))
+    execute(args)
+
+def execute(args):
+    mode='research' if args.research_only else 'daily'
+    stage='checkpoint'
     result=None
-    if not args.no_context:
-        result=context.collect_context(args.output,include_slow=not args.research_only)
-        if result:
-            result=intelligence.enrich(args.output,result,state,slow=not args.research_only,history=None if args.research_only else history)
-    if state is not None and result is not None:
-        atomic(args.output/'dashboard.html',dashboard.render(state,result))
-    if not args.research_only:
-        print(report(state))
-    else:
-        print('Research snapshot collected; no portfolio changes.')
+    v5.health(args.output,mode,stage,'running')
+    try:
+        p=args.output/'state.json'
+        state=v5.read_state(args.output)
+        if not args.research_only:
+            stage='market_data'
+            history,feed=collect_cached(args.output/'cache')
+            stage='portfolio'
+            state=run_cycle(history,state,feed)
+            atomic(p,json.dumps(state,indent=2,allow_nan=False)+'\n')
+            stage='reports'
+            atomic(args.output/'latest.md',report(state))
+            atomic(args.output/'dashboard.html',dashboard.render(state))
+        if not args.no_context:
+            stage='research'
+            result=context.collect_context(args.output,include_slow=not args.research_only)
+            if result:
+                result=intelligence.enrich(args.output,result,state,slow=not args.research_only,history=None if args.research_only else history)
+                ledger_path=args.output/'v4_intelligence.json'
+                if ledger_path.exists():
+                    result['v5_signal_review']=v5.signal_review(json.loads(ledger_path.read_text()))
+        stage='complete'
+        operational=v5.health(args.output,mode,stage,'completed',snapshot=result)
+        if state is not None:
+            result=result or {}
+            result['operations']=operational
+            atomic(args.output/'dashboard.html',dashboard.render(state,result))
+        if not args.research_only:
+            print(report(state))
+        else:
+            print('Research snapshot collected; no portfolio changes.')
+    except Exception as exc:
+        v5.health(args.output,mode,stage,'failed',snapshot=result,error=exc)
+        raise
 
 if __name__=='__main__': main()
