@@ -1,0 +1,55 @@
+name: V11 public legal intelligence
+on:
+  push:
+    branches: [main]
+    paths: ['advisor/v11.py','collect_v11.py','tests/test_v11.py','.github/workflows/v11-intelligence.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '35 22 * * 1-5'
+permissions:
+  contents: read
+concurrency:
+  group: v11-public-intelligence
+  cancel-in-progress: false
+jobs:
+  test:
+    if: github.event.repository.private == false && github.repository == 'RB-Buildz444/Financial-Advisor-'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_v11.py' -v
+  collect:
+    needs: test
+    if: github.event.repository.private == false && github.repository == 'RB-Buildz444/Financial-Advisor-'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Bounded public collection
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COURTLISTENER_API_TOKEN: ${{ secrets.COURTLISTENER_API_TOKEN }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u -m collect_v11 --output "$RUNNER_TEMP/v11/report.json" --remote
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v11-intelligence
+          path: ${{ runner.temp }}/v11/
+          if-no-files-found: warn
+          retention-days: 90
+      - if: always()
+        run: test ! -f output/state.json
