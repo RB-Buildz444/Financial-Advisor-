@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
 from .data import collect_cached
-from . import lab, context, dashboard, v3, intelligence
+from . import lab, context, dashboard, v3, intelligence, capital
 
 
 def atomic(path, content):
@@ -30,6 +30,7 @@ def run_cycle(history, state=None, feed='fixture'):
     if state['schema']!=1 or state['feed']!=feed or state['universe']!=sorted(history):
         raise ValueError('State schema, feed, or universe changed; refusing to mix experiments')
     if 'v3' in state: v3.verify_journal(state['v3'])
+    if 'capital_tiers' in state: capital.validate(state)
     prev=state['last_date']
     if prev == dates[-1]: return state
     if prev and prev not in dates: raise ValueError('Checkpoint absent from market history; refusing to reset')
@@ -40,6 +41,7 @@ def run_cycle(history, state=None, feed='fixture'):
             pending=state['pending']; desired=pending['target'] if pending else None
             fills=v3.primary_step(state['account'],history,i,desired)
             v3.advance(state,history,i)
+            capital.advance(state,history,i)
             lab.advance(state,history,i)
             state['pending']=None
             state['benchmark']*=history[e.BENCHMARK][i]['c']/history[e.BENCHMARK][i-1]['c']
@@ -69,7 +71,9 @@ def run_cycle(history, state=None, feed='fixture'):
              'reason':'drawdown circuit breaker' if a['halted'] else 'validated rule; next available session open',
              'market_regime':state['market_regime'],'policy':state['primary_policy']}
     state['pending']=pending
+    legacy=pending.copy()
     v3.signal(state,history,last,weekly)
+    capital.signal(state,history,last,legacy)
     state['last_date']=dates[-1]
     state['events'].append({'kind':'decision','date':dates[-1],**pending,'equity':e.equity(a),'benchmark':state['benchmark']})
     return state
@@ -95,6 +99,7 @@ def report(state):
             for f in event['fills']: lines.append(f'  - {f["side"]} {f["symbol"]}: ${f["notional"]:.4f} notional; ${f["cost"]:.4f} cost.')
     lines += lab.report_lines(state)
     lines += v3.report_lines(state)
+    lines += capital.report_lines(state)
     info=state['research'][-1].get('lab',{})
     if 'stress_holdout' in info:
         lines.append(f'**Double-cost holdout stress:** {info["stress_holdout"]["return"]:+.2%} return.')
