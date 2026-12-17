@@ -1,0 +1,159 @@
+name: V8 resumable public historical research
+on:
+  push:
+    branches: [main]
+    paths: ['advisor/v8.py','validation_v8.py','report_v8.py','tests/test_v8.py','.github/workflows/v8-validation.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Historical simulation size'
+        type: choice
+        options: [full, quick]
+        default: full
+permissions:
+  contents: read
+concurrency:
+  group: v8-public-research
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_v8.py' -v
+  shard:
+    needs: smoke
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        universe: [fixed_20, etf_only]
+        window: [continuous, early, late]
+    env:
+      MODE: ${{ inputs.mode || 'full' }}
+      SHARD: ${{ matrix.universe }}-${{ matrix.window }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pandas pyarrow pandas-market-calendars
+      - name: Restore durable checkpoint if available
+        run: |
+          mkdir -p "$RUNNER_TEMP/checkpoint"
+          if git ls-remote --exit-code --heads origin v8-results >/dev/null; then
+            git fetch --no-tags origin refs/heads/v8-results
+            if git cat-file -e "FETCH_HEAD:checkpoints/$GITHUB_SHA/$MODE/$SHARD/checkpoint.json" 2>/dev/null; then
+              git show "FETCH_HEAD:checkpoints/$GITHUB_SHA/$MODE/$SHARD/checkpoint.json" > "$RUNNER_TEMP/checkpoint/checkpoint.json"
+            fi
+          else
+            rc=$?
+            test "$rc" -eq 2
+          fi
+      - name: Restore market dataset
+        uses: actions/cache@v4
+        with:
+          path: /tmp/market-prices.parquet
+          key: v8-prices-0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba
+      - name: Download and verify data
+        run: |
+          if ! test -f /tmp/market-prices.parquet; then
+            curl --fail --location --silent --show-error --retry 3 --max-time 150 -o /tmp/market-prices.parquet https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet
+          fi
+          echo '0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba  /tmp/market-prices.parquet' | sha256sum -c
+      - name: Resumable simulation with soft deadline
+        run: |
+          flags=()
+          if test "$MODE" = quick; then flags+=(--quick); fi
+          timeout --signal=TERM --kill-after=30s 35m python -u -m validation_v8 --universe "${{ matrix.universe }}" --window "${{ matrix.window }}" --checkpoint "$RUNNER_TEMP/checkpoint/checkpoint.json" --seconds 1800 "${flags[@]}"
+      - name: Preserve completed work even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v8-${{ env.SHARD }}
+          path: ${{ runner.temp }}/checkpoint/
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 90
+      - name: Ensure primary state untouched
+        if: always()
+        run: test ! -f output/state.json
+  archive:
+    needs: [smoke, shard]
+    if: always() && github.event.repository.private == false && needs.smoke.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      MODE: ${{ inputs.mode || 'full' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: v8-*
+          path: ${{ runner.temp }}/shards
+      - name: Generate report
+        id: report
+        continue-on-error: true
+        run: |
+          flags=()
+          if test "$MODE" = quick; then flags+=(--quick); fi
+          python -m report_v8 "$RUNNER_TEMP/shards" --output "$RUNNER_TEMP/report.json" "${flags[@]}"
+      - name: Archive public research on dedicated branch
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --heads origin v8-results >/dev/null; then
+            git fetch --no-tags origin refs/heads/v8-results
+            git checkout -B v8-results FETCH_HEAD
+          else
+            rc=$?
+            test "$rc" -eq 2
+            git checkout --orphan v8-results
+            git rm -rf .
+          fi
+          dest="checkpoints/$GITHUB_SHA/$MODE"
+          mkdir -p "$dest" "reports/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          for dir in "$RUNNER_TEMP"/shards/v8-*; do
+            test -f "$dir/checkpoint.json" || continue
+            name=$(basename "$dir" | sed 's/^v8-//')
+            mkdir -p "$dest/$name"
+            cp "$dir/checkpoint.json" "$dest/$name/"
+            if test -f "$dir/metrics.json"; then cp "$dir/metrics.json" "$dest/$name/"; fi
+          done
+          if test -f "$RUNNER_TEMP/report.json"; then
+            cp "$RUNNER_TEMP/report.json" "reports/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/"
+          fi
+          git add checkpoints reports
+          if ! git diff --cached --quiet; then
+            git commit -m "Archive V8 public research $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+            git push origin HEAD:refs/heads/v8-results
+          fi
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v8-summary
+          path: ${{ runner.temp }}/report.json
+          overwrite: true
+          if-no-files-found: warn
+      - name: Require complete aggregate
+        if: always()
+        run: test "${{ steps.report.outcome }}" = success
