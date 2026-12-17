@@ -1,0 +1,155 @@
+"""Public filing intelligence. Research only; no portfolio mutation."""
+from datetime import datetime, timedelta, timezone
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from pathlib import PurePosixPath
+import hashlib, json, math, os, re, time
+from xml.etree import ElementTree as ET
+from . import context
+
+FORMS = {'3','4','5','3/A','4/A','5/A','8-K','8-K/A','DEF 14A','SC 13D','SC 13G','SC 13D/A','SC 13G/A','13D','13G','13D/A','13G/A'}
+HORIZONS=(1,5,30,90)
+def utc(value):
+    x=datetime.fromisoformat(value.replace('Z','+00:00'))
+    if x.tzinfo is None: raise ValueError('Missing timezone')
+    return x.astimezone(timezone.utc)
+
+def text(node,path):
+    return (node.findtext(path) or '').strip()
+
+def number(value):
+    try:
+        x=float(value)
+        return x if math.isfinite(x) and x>=0 else None
+    except (ValueError,TypeError): return None
+
+def form4(xml, filing):
+    """Only explicit non-derivative transactions; amendments remain distinct."""
+    root=ET.fromstring(xml)
+    for node in root.iter():
+        node.tag=node.tag.split('}')[-1]
+    if root.tag!='ownershipDocument': raise ValueError('Not ownership XML')
+    issuer=text(root,'issuer/issuerCik').lstrip('0')
+    if issuer!=str(filing['issuer_cik']).lstrip('0'): raise ValueError('Issuer mismatch')
+    people=[]
+    for owner in root.findall('reportingOwner'):
+        cik=text(owner,'reportingOwnerId/rptOwnerCik').lstrip('0')
+        name=text(owner,'reportingOwnerId/rptOwnerName')
+        if not cik.isdigit() or not name: continue
+        rel=owner.find('reportingOwnerRelationship')
+        roles=[]
+        if rel is not None:
+            for field,role in [('isDirector','director'),('isOfficer','officer'),('isTenPercentOwner','ten_percent_owner'),('isOther','other_reported_owner')]:
+                if text(rel,field).lower() in ('1','true'): roles.append(role)
+        people.append({'id':'cik:'+cik,'name':name,'roles':roles,'title':text(rel,'officerTitle') if rel is not None else ''})
+    transactions=[]
+    for i,tx in enumerate(root.findall('nonDerivativeTable/nonDerivativeTransaction')):
+        qty=number(text(tx,'transactionAmounts/transactionShares/value'))
+        price=number(text(tx,'transactionAmounts/transactionPricePerShare/value'))
+        code=text(tx,'transactionCoding/transactionCode')
+        side=text(tx,'transactionAmounts/transactionAcquiredDisposedCode/value')
+        value=qty*price if qty is not None and price is not None else None
+        if value is not None and not math.isfinite(value): value=None
+        transactions.append({'index':i,'date':text(tx,'transactionDate/value'),'security':text(tx,'securityTitle/value'),
+            'code':code,'side':side,'shares':qty,'price_usd_reported':price,'notional_usd':value,
+            'ownership':text(tx,'ownershipNature/directOrIndirectOwnership/value'),
+            'nature':text(tx,'ownershipNature/natureOfOwnership/value'),
+            'kind':'open_market_or_private_purchase' if code=='P' and side=='A' else
+                   'open_market_or_private_sale' if code=='S' and side=='D' else 'other_reported_transaction'})
+    return people,transactions
+
+def filing_rows(raw,cik,symbol,now,days=30):
+    rows=raw.get('filings',{}).get('recent',{})
+    out=[]
+    for i,form in enumerate(rows.get('form',[])):
+        if form not in FORMS: continue
+        try:
+            accepted=utc(rows['acceptanceDateTime'][i])
+            accession=rows['accessionNumber'][i]
+            doc=PurePosixPath(rows['primaryDocument'][i]).name
+            if not re.fullmatch(r'\d{10}-\d{2}-\d{6}',accession) or not re.fullmatch(r'[A-Za-z0-9_.-]+',doc): continue
+            if not now-timedelta(days=days)<=accepted<=now: continue
+            base=f'https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace("-","")}/'
+            out.append({'id':accession,'form':form,'symbol':symbol,'issuer_cik':str(int(cik)),
+                'published_at':accepted.isoformat(),'filing_date':rows['filingDate'][i],
+                'source_url':base+accession+'-index.htm','document_url':base+doc,
+                'amendment':form.endswith('/A')})
+        except (IndexError,KeyError,ValueError,TypeError): continue
+    return sorted(out,key=lambda r:r['published_at'],reverse=True)
+
+def fetch_xml(url,agent):
+    if not url.startswith('https://www.sec.gov/Archives/edgar/data/') or not url.endswith('.xml'):
+        raise ValueError('Not a supported SEC XML document')
+    req=Request(url,headers={'User-Agent':agent,'Accept':'application/xml'})
+    with urlopen(req,timeout=15) as res:
+        payload=res.read(2_000_001)
+    if len(payload)>2_000_000 or b'<!DOCTYPE' in payload.upper() or b'<!ENTITY' in payload.upper():
+        raise ValueError('Unsupported XML')
+    return payload
+
+def collect(now):
+    agent=os.environ.get('SEC_USER_AGENT')
+    if not agent: return {'status':'not_configured','filings':[]}
+    mapping=context.external('www.sec.gov','/files/company_tickers.json',agent=agent)
+    ids={x['ticker']:x['cik_str'] for x in mapping.values()}
+    rows=[]; errors=[]; parsed=0; deferred=0
+    for symbol in context.STOCKS:
+        if symbol not in ids:
+            errors.append(symbol); continue
+        cik=ids[symbol]
+        try:
+            time.sleep(.25)
+            raw=context.external('data.sec.gov',f'/submissions/CIK{int(cik):010d}.json',agent=agent)
+            filings=filing_rows(raw,cik,symbol,now)
+        except (RuntimeError,ValueError,TypeError,KeyError,OSError):
+            errors.append(symbol); continue
+        for row in filings:
+            row['people']=[]; row['transactions']=[]; row['detail_status']='metadata_only'
+            if row['form'] in ('4','4/A'):
+                if parsed>=24: deferred+=1; row['detail_status']='budget_deferred'
+                else:
+                    parsed+=1
+                    try:
+                        time.sleep(.25)
+                        row['people'],row['transactions']=form4(fetch_xml(row['document_url'],agent),row)
+                        row['detail_status']='parsed'
+                    except (ValueError,ET.ParseError,HTTPError,URLError,TimeoutError,OSError):
+                        row['detail_status']='unavailable'
+            rows.append(row)
+    return {'status':'partial' if errors or deferred or any(r['detail_status']=='unavailable' for r in rows) else 'ok',
+            'filings':rows,'failed_symbols':errors,'deferred_xml':deferred,
+            'note':'Bounded current-watchlist SEC research; Form 4 transaction date is not disclosure time.'}
+
+def graph(filings):
+    people={}; edges={}; flows=[]
+    for row in filings:
+        for person in row.get('people',[]):
+            key=person['id']; people[key]={'id':key,'name':person['name']}
+            for role in person['roles']:
+                edge=(key,row['symbol'],role)
+                edges[edge]={'person':key,'symbol':row['symbol'],'role':role,'source_url':row['source_url'],
+                             'published_at':row['published_at']}
+        for tx in row.get('transactions',[]):
+            flows.append({**tx,'filing_id':row['id'],'symbol':row['symbol'],
+                          'people':[p['id'] for p in row.get('people',[])],
+                          'published_at':row['published_at'],'source_url':row['source_url'],
+                          'amendment':row['amendment']})
+    return {'people':list(people.values()),'relationships':list(edges.values()),'capital_events':flows,
+            'note':'Joint reporting does not establish individual allocation. Amendments not summed; no inferred family links.'}
+
+def enrich(output,snapshot,now):
+    source=context.cached('public-filings',collect,now,output/'cache',21600)
+    snapshot['public_filings']=source
+    path=output/'market_intelligence.json'
+    ledger=json.loads(path.read_text()) if path.exists() else {'schema':1,'filings':{}}
+    if ledger.get('schema')!=1: raise ValueError('Unknown intelligence schema')
+    for row in source.get('data',{}).get('filings',[]):
+        key=row['id']+':'+row['symbol']
+        old=ledger['filings'].get(key)
+        if old and old.get('detail_status')=='parsed': continue
+        ledger['filings'][key]={**row,'first_seen_at':old['first_seen_at'] if old else now.isoformat()}
+    context.atomic_json(path,ledger)
+    network=graph(list(ledger['filings'].values()))
+    snapshot['market_intelligence']={'status':source['status'],'collected_at':source['collected_at'],
+        'filing_count':len(ledger['filings']),**network,'trade_eligible':False}
+    return snapshot
