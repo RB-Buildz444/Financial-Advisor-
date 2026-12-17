@@ -73,7 +73,7 @@ def filing_rows(raw,cik,symbol,now,days=30):
             out.append({'id':accession,'form':form,'symbol':symbol,'issuer_cik':str(int(cik)),
                 'published_at':accepted.isoformat(),'filing_date':rows['filingDate'][i],
                 'source_url':base+accession+'-index.htm','document_url':base+doc,
-                'amendment':form.endswith('/A')})
+                'amendment':form.endswith('/A'),'items':re.findall(r'\d\.\d{2}',str((rows.get('items') or ['']*len(rows['form']))[i]))})
         except (IndexError,KeyError,ValueError,TypeError): continue
     return sorted(out,key=lambda r:r['published_at'],reverse=True)
 
@@ -236,6 +236,8 @@ def enrich(output,snapshot,now,history=None):
     policy=context.cached('federal-reserve-publications',institutional.federal_reserve,now,output/'cache',21600)
     snapshot['institutional_holdings']=holdings
     snapshot['official_policy']=policy
+    calendar=context.cached('economic-calendar',institutional.economic_calendar,now,output/'cache',86400)
+    snapshot['economic_calendar']=calendar
     reports=ledger.setdefault('institutional_reports',{})
     for row in holdings.get('data',{}).get('reports',[]):
         key=row['manager_cik']+':'+row['accession']
@@ -253,7 +255,9 @@ def enrich(output,snapshot,now,history=None):
     reviewed=intelligence_experiments.evidence(output,now)
     intel=snapshot['market_intelligence']
     intel.update(institutional_changes=changes,official_publications=list(official.values()),
-        reviewed_evidence=reviewed,words_vs_actions=intelligence_experiments.compare_words(reviewed,network['capital_events']),
+        reviewed_evidence=reviewed,scheduled_economic_events=calendar.get('data',{}).get('events',[]),
+        material_company_events=[{'symbol':r['symbol'],'published_at':r['published_at'],'items':r.get('items',[]),'source_url':r['source_url'],'status':'official_filing_metadata'} for r in ledger['filings'].values() if r['form'] in ('8-K','8-K/A')],
+        words_vs_actions=intelligence_experiments.compare_words(reviewed,network['capital_events']),
         opportunity_candidates=intelligence_experiments.discover(network,changes,reviewed,set(context.STOCKS)),
         event_experiment=intelligence_experiments.advance(ledger,history,now))
     context.atomic_json(path,ledger)
