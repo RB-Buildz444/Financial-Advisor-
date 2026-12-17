@@ -4,7 +4,7 @@ import math
 from datetime import date, datetime, timezone
 from pathlib import Path
 from statistics import mean
-from . import context, v3, engine
+from . import context, v3, engine, data
 
 REQUIRED = ("market_bars", "news", "sec", "government_awards", "federal_reserve")
 SOURCE_AGES = {"news": 1800, "intraday": 600, "fundamentals": 43200,
@@ -116,7 +116,7 @@ def historical(history, window=63):
     """Fixed nonoverlapping diagnostic windows, classified after the fact."""
     if not isinstance(window, int) or window < 21:
         raise ValueError("Window must be at least 21 sessions")
-    if set(history) != set(__import__("advisor.data", fromlist=["SYMBOLS"]).SYMBOLS):
+    if set(history) != set(data.SYMBOLS):
         raise ValueError("Provide the full fixed research universe")
     dates = [r["date"] for r in history[engine.BENCHMARK]]
     if dates != sorted(set(dates)) or any(date.fromisoformat(d).isoformat() != d for d in dates):

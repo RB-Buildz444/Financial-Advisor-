@@ -4,7 +4,8 @@ import unittest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest.mock import patch
-from advisor import v5, data
+from advisor import v5, data, run
+from types import SimpleNamespace
 
 class V5Tests(unittest.TestCase):
     def test_readiness_fails_closed(self):
@@ -50,6 +51,19 @@ class V5Tests(unittest.TestCase):
         self.assertEqual(r["independent_windows"],1)
         self.assertFalse(r["trade_authorized"])
         self.assertEqual(r["status"],"insufficient_or_inconsistent")
+
+    def test_run_failure_does_not_reset_checkpoint(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            original = '{"schema":1,"account":{}}'
+            (p/"state.json").write_text(original)
+            args = SimpleNamespace(output=p,research_only=False,no_context=True)
+            with patch.object(run,"collect_cached",side_effect=RuntimeError("network")):
+                with self.assertRaises(RuntimeError): run.execute(args)
+            self.assertEqual((p/"state.json").read_text(),original)
+            health = json.loads((p/"operations.json").read_text())
+            self.assertEqual(health["stage"],"market_data")
+            self.assertEqual(health["status"],"failed")
 
     def test_offline_window_and_validation(self):
         start = datetime(2020,1,1)

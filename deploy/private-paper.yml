@@ -50,6 +50,7 @@ jobs:
           python -m pip install -r requirements.txt
           # Synthetic tests are run on the public source before approving its SHA.
       - name: Update private portfolio or research
+        id: advisor_run
         working-directory: advisor-source
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
@@ -86,7 +87,7 @@ jobs:
           if [[ -f output/latest.md ]]; then cat output/latest.md >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Preserve completed checkpoint and failure health
-        if: failure() && inputs.mode != 'preflight'
+        if: failure() && steps.advisor_run.outcome == 'failure' && inputs.mode != 'preflight'
         working-directory: private-state
         env:
           GH_TOKEN: ${{ github.token }}

@@ -139,27 +139,35 @@ def execute(args):
         state=v5.read_state(args.output)
         if not args.research_only:
             stage='market_data'
+            v5.health(args.output,mode,stage,'running')
             history,feed=collect_cached(args.output/'cache')
             stage='portfolio'
+            v5.health(args.output,mode,stage,'running')
             state=run_cycle(history,state,feed)
             atomic(p,json.dumps(state,indent=2,allow_nan=False)+'\n')
             stage='reports'
+            v5.health(args.output,mode,stage,'running')
             atomic(args.output/'latest.md',report(state))
             atomic(args.output/'dashboard.html',dashboard.render(state))
         if not args.no_context:
             stage='research'
+            v5.health(args.output,mode,stage,'running')
             result=context.collect_context(args.output,include_slow=not args.research_only)
             if result:
                 result=intelligence.enrich(args.output,result,state,slow=not args.research_only,history=None if args.research_only else history)
                 ledger_path=args.output/'v4_intelligence.json'
                 if ledger_path.exists():
                     result['v5_signal_review']=v5.signal_review(json.loads(ledger_path.read_text()))
-        stage='complete'
-        operational=v5.health(args.output,mode,stage,'completed',snapshot=result)
+        stage='final_reports'
+        operational=v5.health(args.output,mode,stage,'running',snapshot=result)
         if state is not None:
-            result=result or {}
-            result['operations']=operational
-            atomic(args.output/'dashboard.html',dashboard.render(state,result))
+            display=dict(result or {})
+            display['operations']={**operational,'status':'completed','stage':'complete'}
+            atomic(args.output/'dashboard.html',dashboard.render(state,display))
+        if result is not None:
+            context.atomic_json(args.output/'research_latest.json',result)
+        stage='complete'
+        v5.health(args.output,mode,stage,'completed',snapshot=result)
         if not args.research_only:
             print(report(state))
         else:
