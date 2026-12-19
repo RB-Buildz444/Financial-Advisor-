@@ -28,6 +28,9 @@ class TestCapital(unittest.TestCase):
         self.assertEqual(tiers['5000']['account']['cash'],5000)
         self.assertEqual(tiers['5000']['account']['trades'],0)
         self.assertEqual(len(tiers['500']['events']),3)
+        for item in [s, *tiers.values()]:
+            self.assertIn('counterargument', item['pending']['review'])
+            self.assertIn('excess_spy', item['events'][-2]['outcome'])
         snapshot=copy.deepcopy(s)
         self.assertEqual(run_cycle(fixture(541),s),snapshot)
 

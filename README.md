@@ -1,4 +1,42 @@
-# Financial Advisor — autonomous paper research, v3
+# Financial Advisor — V12 paper research
+
+V12 adds paired signal tests to the private daily run. Research-only mode reads the last comparison without settling accounts. The four existing portfolios keep their balances, strategy selection and risk rules. Their pending decisions now include a counterargument, concentration, recent volatility, drawdown and a hypothetical 10% market drop. Each new settlement records the account return and its difference from SPY. These are account outcomes, including any previous holding's overnight move.
+
+## What the test measures
+
+The private dashboard section **Do these signals help?** compares a fixed full strategy with versions that each omit one family. Positive differences favor including the signal. The technical-only version omits all six. Cash and 80%-target SPY use the same observation dates. Each policy has independent $100 synthetic accounts at both 0.15% and 0.30% per dollar traded. None may place orders, change the four portfolios or promote itself.
+
+| Family | Evidence | Fixed adjustment to 20-session momentum |
+|---|---|---|
+| Legal | Recent adverse legal or recall topic and issuer title match | −1 percentage point |
+| Insider | Eligible single-owner purchase or sale disclosure | +2 or −2 points |
+| Institutional | Reported share increase or decrease with unique issuer-name match | +1 or −1 point |
+| Relationship | Legal event propagated along an already published, reviewed business link | −0.5 points |
+| Filing | Material filing metadata | −0.5 points |
+| Statement | Reviewed public statement | −0.5 points |
+
+These experimental weights test specific hypotheses. A negative adjustment tests a precautionary response. It does not establish liability, sentiment or predicted loss. The direct legal and indirect relationship tests share the same underlying event. Omitting one leaves the other intact. Repeated reports have one vote per symbol and family. Opposing votes within a family cancel. Missing, future and older-than-seven-day inputs abstain. Legal backfills only enter descriptive studies. The V4 shortlists, SEC coverage, delayed holdings, changing company identities and available reviewed evidence limit coverage. An absent signal or unchanged target cannot demonstrate value.
+
+The strategy ranks the eight covered stocks above their 60-session average with positive adjusted momentum. It selects up to four with a 20% individual and 35% sector limit, scales down volatile holdings, halves maximum exposure in bear or high-volatility conditions and holds cash during the V6 crash regime. Each account retains the permanent 20% drawdown halt. The SPY control is a reference with different concentration. The first available session opening after observation is used, then the position closes that day. Missed decisions are never reconstructed. These daily synthetic round trips can be expensive and differ from the multi-day primary rules.
+
+## Reading the results
+
+The first 126 settled observations select a policy by its lower score across both cost settings. The score subtracts maximum close-to-close drawdown and a quarter of annualized volatility from total net return. The next 21 observations form a gap. The following 126 are a fixed holdout, reported only as a completed block. The full strategy and comparisons continue recording daily outcomes afterward. The journal is visible, so keep specifications frozen and use a new experiment for revisions. Volatility assumes 252 observations per year. Sparse runs reduce comparability.
+
+A signal earns further review only with at least 30 changed targets in the holdout, no paired halt, positive average differences in both halves and a positive lower block-bootstrap estimate under both cost assumptions. Estimates are exploratory and sensitive to repeated events, selection and market conditions. No approval or trading action follows.
+
+Historical tables use separate, disjoint windows per issuer, topic and horizon. They compare 1, 5, 21 and 63 session moves against SPY and an available sector fund. Legal archive studies use publication dates and can contain retrospective matches. Family studies use the first frozen observation of each distinct signal. Both are descriptive. They cannot establish causality or enter strategy selection.
+
+## Private operation
+
+The separate runner reads only data from the public v10-research branch's research-v11 monthly checkpoints. Source code remains pinned independently. For local use, run `python -m advisor.run --legal-archive /path/to/research-v11` with privately configured credentials. Missing archive coverage is labeled. Reviewed links and statements come from the existing private reviewed_public_evidence.json. No event is invented to fill a gap.
+
+Keep output/v12_research.json and output/v12_started.json together. A missing ledger after initialization, incompatible feed, damaged checksum or checkpoint outside available history requires restoring valid private state. The existing private preflight still tests data providers. Unit tests use synthetic prices and mocked requests. A passing suite does not verify live authentication.
+
+Earlier research releases are documented in [V7](V7.md), [V8](V8.md), [V9](V9.md), [V10](V10.md), [V10.1](V10.1.md), [V10.2](V10.2.md), [V11](V11.md) and [V11.1–7](V11.1-7.md). V11.9.1 adds source budgets, cooldowns, case timelines and durable descriptive studies. The original V10 validation restrictions remain in place.
+
+## Earlier releases
+
 
 A persistent $100 simulated portfolio. No real orders, deposits, brokerage endpoints, or real-money trading.
 

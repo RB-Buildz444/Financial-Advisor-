@@ -3,7 +3,7 @@ The original primary ledger and all shadow accounts are left intact.
 """
 from statistics import mean, stdev
 from math import sqrt
-from . import engine as e, v3
+from . import engine as e, v3, v12
 
 # Maximum diversified holdings; these are explicit experimental assumptions.
 TIERS = {500: 3, 1000: 4, 5000: 5}
@@ -57,7 +57,9 @@ def advance(state, history, i):
         item['events'].append({'kind': 'settlement', 'date': d, 'order': pending,
             'fills': fills, 'equity': e.equity(a), 'benchmark': item['benchmark'],
             'return': e.equity(a)/before-1 if before else 0.,
-            'observed': pending is not None})
+            'observed': pending is not None,
+            'outcome': v12.outcome(pending, before, e.equity(a),
+                history[e.BENCHMARK][i]['c']/history[e.BENCHMARK][i-1]['c']-1)})
         item['pending'] = None
         item['last_date'] = d
 
@@ -97,6 +99,7 @@ def signal(state, history, i, legacy):
         name, target, reason = choose(item, state, history, legacy)
         v3.weights(target, history)
         pending = {'signal_date': d, 'strategy': name, 'target': target, 'reason': reason}
+        pending['review'] = v12.challenge(target, history, item['account'])
         item['pending'] = pending
         item['events'].append({'kind': 'decision', 'date': d, **pending,
             'equity': e.equity(item['account']), 'benchmark': item['benchmark']})

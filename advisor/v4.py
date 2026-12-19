@@ -72,7 +72,9 @@ def opportunities(intel,companies,now):
         add(r.get('symbol'),'official_material_event',r.get('source_url'),r.get('published_at'),r.get('items'),weight=2)
     rows=[]
     for sym,items in candidates.items():
-        evidence=list(items.values())
+        # Keep recent filings visible when a long history exceeds the display limit.
+        evidence=sorted(items.values(), key=lambda x: (timestamp(x['published_at']) or
+                        datetime.min.replace(tzinfo=timezone.utc), x['source_url']), reverse=True)
         kinds=sorted(set(x['kind'] for x in evidence))
         # Bound repeated disclosures per evidence family and flag disagreement.
         score=sum(max(x['weight'] for x in evidence if x['kind']==k) for k in kinds)

@@ -15,6 +15,36 @@ def render(state,context=None):
     def table(headers,rows):
         return '<table><thead><tr>'+''.join('<th>'+esc(h)+'</th>' for h in headers)+'</tr></thead><tbody>'+''.join(
             '<tr>'+''.join('<td>'+esc(v)+'</td>' for v in row)+'</tr>' for row in rows)+'</tbody></table>'
+    signals = (context or {}).get('v12', {})
+    paired = signals.get('tournament', {})
+    section = ''
+    if paired:
+        stage = 'holdout' if 'holdout' in paired else 'training'
+        summary = paired[stage]['base']
+        rows = []
+        for family, item in summary.get('ablations', {}).items():
+            stress = paired[stage]['double']['ablations'][family]
+            rows.append([family, item['changed_sessions'], f"{item['net_difference']:+.2%}",
+                         f"{stress['net_difference']:+.2%}",
+                         'Review only' if family in paired.get('review_only', []) else 'Inconclusive'])
+        section = ('<h2>Do these signals help?</h2><p>Isolated paper trials · '+
+                   esc(paired['settled'])+' settled · '+esc(paired['status'])+' · '+stage+
+                   ' results. Differences compare the full strategy with each signal removed.</p>')
+        section += table(['Signal', 'Targets changed', 'Net difference', 'Double costs', 'Assessment'], rows)
+        section += table(['Strategy', 'Return', 'Drawdown', 'Annualized volatility', 'Positive sessions'],
+                         [(name, f"{x['net']:+.2%}", f"{x['drawdown']:.2%}", f"{x['annual_volatility']:.2%}",
+                           f"{x['positive_fraction']:.1%}") for name,x in summary.get('policies', {}).items()])
+        section += '<p>Legal archive coverage · '+esc(signals['legal_shards'])+'</p>'
+        section += table(['Symbol','Topic','Sessions','Disjoint windows','Mean excess vs SPY','Sector comparison'],
+                         [(x['symbol'],x['topic'],x['sessions'],x['windows'],f"{x['mean_excess_spy']:+.2%}",
+                           'Unavailable' if x['mean_excess_sector'] is None else
+                           f"{x['sector_proxy']} {x['mean_excess_sector']:+.2%}") for x in signals['historical'] + signals['observed_studies']])
+        section += '<p>Historical associations only. Event matches can be uncertain. No automatic promotion.</p>'
+    tiers_for_review = [('100', state)] + list(state.get('capital_tiers', {}).get('accounts', {}).items())
+    challenges = table(['Account', 'Forecast', 'Counterargument', '10% market shock', '20-day volatility (annualized)'],
+                       [(key, r['prediction'], r['counterargument'], f"{r['uniform_10pct_shock']:.1%}",
+                         f"{r['annual_volatility_20']:.1%}") for key,item in tiers_for_review
+                        if (r := (item.get('pending') or {}).get('review'))])
     ops=(context or {}).get('operations',{})
     healthrows=table(['Source','Status','Age (seconds)'],[(k,v.get('status'),v.get('age_seconds')) for k,v in ops.get('sources',{}).items()])
     v6data=(context or {}).get('v6',{})
@@ -64,6 +94,7 @@ def render(state,context=None):
 <body><h1>Financial Advisor</h1><p>Private simulated portfolio · {esc(state['last_date'])} · No real orders</p>
 <div class="cards"><div class="card">Balance (USD)<b>{value:.2f}</b></div><div class="card">Total P/L (USD)<b>{value-e.START:+.2f}</b></div><div class="card">SPY (USD)<b>{state['benchmark']:.2f}</b></div><div class="card">Drawdown<b>{a['max_drawdown']:.2%}</b></div></div>
 <p>Risk halt: {esc(a['halted'])} · Policy: {esc(state.get('primary_policy','adaptive'))} · Market: {esc(market.get('trend','unknown'))} / {esc(market.get('volatility','unknown'))}</p>
+<h2>Next decision review</h2>{challenges}{section}
 <h2>Portfolio growth (USD)</h2><svg viewBox="0 0 800 250" role="img" aria-label="Portfolio and benchmark equity history"><path d="M42 20V210H770" fill="none" stroke="#8d99a8"/>
 <text x="45" y="17" font-size="12">{hi:.2f}</text><text x="45" y="228" font-size="12">{lo:.2f}</text>
 <polyline points="{points(1)}" fill="none" stroke="#176a84" stroke-width="2.5"/><polyline points="{points(2)}" fill="none" stroke="#8b5d25" stroke-width="2.5"/>

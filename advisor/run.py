@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
 from .data import collect_cached
-from . import lab, context, dashboard, v3, intelligence, capital, v4, v5, v6
+from . import lab, context, dashboard, v3, intelligence, capital, v4, v5, v6, v12
 
 
 def atomic(path, content):
@@ -39,6 +39,7 @@ def run_cycle(history, state=None, feed='fixture'):
     if prev:
         for i in range(dates.index(prev)+1,last+1):
             pending=state['pending']; desired=pending['target'] if pending else None
+            before=e.equity(state['account'])
             fills=v3.primary_step(state['account'],history,i,desired)
             v3.advance(state,history,i)
             capital.advance(state,history,i)
@@ -46,7 +47,9 @@ def run_cycle(history, state=None, feed='fixture'):
             state['pending']=None
             state['benchmark']*=history[e.BENCHMARK][i]['c']/history[e.BENCHMARK][i-1]['c']
             state['events'].append({'date':dates[i],'kind':'settlement','fills':fills,'equity':e.equity(state['account']),
-                                    'benchmark':state['benchmark'],'missed_session':i!=last,'order':pending})
+                                    'benchmark':state['benchmark'],'missed_session':i!=last,'order':pending,
+                                    'outcome':v12.outcome(pending,before,e.equity(state['account']),
+                                        history[e.BENCHMARK][i]['c']/history[e.BENCHMARK][i-1]['c']-1)})
     week=datetime.fromisoformat(dates[-1]).isocalendar()[:2]
     state['market_regime']=lab.regime(history,last)
     state['opportunities']=lab.opportunities(history,last)
@@ -73,6 +76,7 @@ def run_cycle(history, state=None, feed='fixture'):
     state['pending']=pending
     legacy=pending.copy()
     v3.signal(state,history,last,weekly)
+    pending['review']=v12.challenge(pending['target'],history,a)
     capital.signal(state,history,last,legacy)
     state['last_date']=dates[-1]
     state['events'].append({'kind':'decision','date':dates[-1],**pending,'equity':e.equity(a),'benchmark':state['benchmark']})
@@ -89,6 +93,8 @@ def report(state):
            f'| Maximum drawdown | {a["max_drawdown"]:.2%} |',f'| Simulated trading costs | ${a["costs"]:.4f} |',f'| Fills | {a["trades"]} |',
            '',f'**Next-open target:** {p["target"]} ({p["strategy"]})',f'**Risk halt:** {a["halted"]}',
            '', '## Latest strategy research','', '| Strategy | Train return | Validation return | Validation drawdown |','|---|---:|---:|---:|']
+    if p.get('review'):
+        lines.insert(lines.index('## Latest strategy research'), '**Counterargument:** '+p['review']['counterargument']+'\n')
     for x in state['research'][-1]['candidates']:
         lines.append(f'| {x["name"]} | {x["training"]["return"]:+.2%} | {x["validation"]["return"]:+.2%} | {x["validation"]["drawdown"]:.2%} |')
     lines += ['', '## Recent audit events','']
@@ -110,6 +116,7 @@ def report(state):
 
 def main():
     parser=argparse.ArgumentParser()
+    parser.add_argument('--legal-archive',type=Path,help='Read-only research-v11 directory from the public archive')
     parser.add_argument('--output',type=Path,default=Path('output'))
     parser.add_argument('--research-only',action='store_true',help='Collect context without settling or generating paper trades')
     parser.add_argument('--no-context',action='store_true',help='Daily portfolio only')
@@ -166,12 +173,19 @@ def execute(args):
         if v6_result is not None:
             result=result or {}
             result['v6']=v6_result
+            stage='signal_comparison'
+            v5.health(args.output,mode,stage,'running')
+            result['v12']=v12.forward(args.output,history,feed,result,getattr(args,'legal_archive',None))
         elif result is not None and (args.output/'research_latest.json').exists():
             # Research-only snapshots do not advance the V6 accounts.
             p6=args.output/'v6_research.json'
             if p6.exists():
                 x6=json.loads(p6.read_text())
                 result['v6']={'status':'isolated_forward_research','last_date':x6['last_date'],'regime':x6['plans']['adaptive']['regime'],'accounts':[{'policy':k.split(':')[0],**v6.summary(a)} for k,a in x6['accounts'].items()]}
+        if args.research_only and result is not None:
+            ledger=v12.read(args.output)
+            if ledger is not None:
+                result['v12']=v12.summary(ledger)
         stage='final_reports'
         operational=v5.health(args.output,mode,stage,'running',snapshot=result)
         if state is not None:

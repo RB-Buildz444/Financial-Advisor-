@@ -39,6 +39,17 @@ jobs:
           ref: ${{ vars.ADVISOR_SOURCE_REF }}
           path: advisor-source
           persist-credentials: false
+      - name: Read public legal data only
+        id: legal
+        continue-on-error: true
+        if: inputs.mode == 'daily' || github.event.schedule == '15 2 * * 2-6'
+        uses: actions/checkout@v5
+        with:
+          repository: RB-Buildz444/Financial-Advisor-
+          ref: v10-research
+          path: public-events
+          sparse-checkout: research-v11
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -60,13 +71,20 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MODE: ${{ inputs.mode }}
+          LEGAL_STATUS: ${{ steps.legal.outcome }}
         run: |
           if [[ "$MODE" == preflight ]]; then
             python -m advisor.run --check-sources
           elif [[ "$MODE" == research || "$EVENT_SCHEDULE" == '15 15,17,19,21 * * 1-5' ]]; then
             python -m advisor.run --output ../private-state/output --research-only
           else
-            python -m advisor.run --output ../private-state/output
+            args=()
+            if [[ "$LEGAL_STATUS" == success ]]; then
+              args+=(--legal-archive ../public-events/research-v11)
+            else
+              echo "::warning::Legal archive unavailable. Legal and linked signals will abstain."
+            fi
+            python -m advisor.run --output ../private-state/output "${args[@]}"
           fi
       - name: Save only private output
         if: success() && inputs.mode != 'preflight'
@@ -77,7 +95,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           git config user.name 'financial-advisor[bot]'
           git config user.email 'financial-advisor[bot]@users.noreply.github.com'
-          for f in output/operations.json output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/research output/cache/sec-directory.json output/cache/v4-candidate-filings.json output/cache/public-filings.json output/cache/institutional-holdings.json output/cache/government-awards.json output/cache/official-corporate-links.json output/cache/federal-reserve-publications.json; do
+          for f in output/operations.json output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/v12_research.json output/v12_started.json output/research output/cache/sec-directory.json output/cache/v4-candidate-filings.json output/cache/public-filings.json output/cache/institutional-holdings.json output/cache/government-awards.json output/cache/official-corporate-links.json output/cache/federal-reserve-publications.json; do
             if [[ -e "$f" ]]; then git add -f -- "$f"; fi
           done
           if ! git diff --cached --quiet; then
@@ -95,7 +113,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           git config user.name 'financial-advisor[bot]'
           git config user.email 'financial-advisor[bot]@users.noreply.github.com'
-          for f in output/state.json output/operations.json output/v6_research.json; do
+          for f in output/state.json output/operations.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/v12_research.json output/v12_started.json; do
             if [[ -f "$f" ]]; then git add -f -- "$f"; fi
           done
           if ! git diff --cached --quiet; then

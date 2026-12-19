@@ -59,6 +59,8 @@ def collect(now=None):
                 row = {'date':date, **{k:float(b[k]) for k in ('o','h','l','c','v')}}
                 if not all(math.isfinite(row[k]) and row[k]>0 for k in ('o','h','l','c','v')) or row['l']>min(row['o'],row['c']) or row['h']<max(row['o'],row['c']):
                     raise ValueError(f'Invalid bar: {sym} {date}')
+                if date in by[sym] and by[sym][date] != row:
+                    raise ValueError(f'Conflicting daily bars: {sym} {date}')
                 by[sym][date]=row
         token = response.get('next_page_token')
         if not token: break
