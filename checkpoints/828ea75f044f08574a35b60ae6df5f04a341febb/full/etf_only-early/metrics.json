@@ -1,0 +1,1 @@
+{"cached_signals":3497,"cached_targets":14331,"complete":true,"completed":168,"cpu_seconds":17.125379000000002,"elapsed_seconds":5.647901910000002,"expected":168,"historical_holdout_verified":false,"membership":"fixed_survivors","peak_rss_kib":3582932,"resumed":0,"source":"/tmp/market-prices.parquet","source_check":{"status":"not_supplied"}}
