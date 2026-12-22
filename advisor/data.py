@@ -31,11 +31,24 @@ def request_json(path, params):
     raise RuntimeError('Market data retries exhausted')
 
 
-def expected_session(now):
+_CAL_MOD = None
+_CAL_OBJ = None
+
+
+def nyse_calendar():
+    """Return a cached NYSE calendar, refreshed if tests replace the module."""
+    global _CAL_MOD, _CAL_OBJ
     import pandas_market_calendars as mcal
+    if _CAL_MOD is not mcal or _CAL_OBJ is None:
+        _CAL_MOD = mcal
+        _CAL_OBJ = mcal.get_calendar('NYSE')
+    return _CAL_OBJ
+
+
+def expected_session(now):
     local = now.astimezone(ET)
     cutoff = local.date() if local.hour >= 21 else local.date()-timedelta(days=1)
-    schedule = mcal.get_calendar('NYSE').schedule(start_date=cutoff-timedelta(days=14),end_date=cutoff)
+    schedule = nyse_calendar().schedule(start_date=cutoff-timedelta(days=14),end_date=cutoff)
     if schedule.empty: raise RuntimeError('No recent trading session in calendar')
     return schedule.index[-1].date().isoformat()
 
@@ -69,8 +82,7 @@ def collect(now=None):
     else: raise RuntimeError('Market data pagination limit exceeded')
     dates = sorted(by['SPY'])
     if len(dates)<499 or dates[-1]!=expected: raise RuntimeError(f'Missing or stale benchmark data; expected {expected}')
-    import pandas_market_calendars as mcal
-    expected_dates = [d.date().isoformat() for d in mcal.get_calendar('NYSE').schedule(start_date=dates[-499],end_date=expected).index]
+    expected_dates = [d.date().isoformat() for d in nyse_calendar().schedule(start_date=dates[-499],end_date=expected).index]
     if dates[-499:] != expected_dates: raise RuntimeError('Missing benchmark sessions')
     for sym in SYMBOLS:
         if any(d not in by[sym] for d in dates): raise RuntimeError(f'Incomplete series: {sym}')

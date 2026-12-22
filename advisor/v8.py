@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import tempfile
 import time
 from pathlib import Path
 from statistics import mean, stdev
@@ -19,12 +20,16 @@ def digest(value):
 def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + '.tmp')
-    with temp.open('w') as f:
-        f.write(canonical(value) + '\n')
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(temp, path)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name+'.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf8') as f:
+            f.write(canonical(value) + '\n')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
 
 class Prepared:
     """Cache only account-independent, as-of-close computations per immutable universe."""

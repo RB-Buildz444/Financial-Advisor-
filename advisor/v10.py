@@ -55,6 +55,7 @@ class Market:
         if any(not valid(x) for x in spy[1]):
             raise ValueError('Missing SPY benchmark close')
         self.spy={'SPY':[{'date':d,'c':float(c)} for d,c in zip(self.days,spy[1])]}
+        self._dates=tuple(date.fromisoformat(d) for d in self.days)
     @lru_cache(maxsize=8192)
     def members(self,i):
         d=self.days[i]
@@ -103,10 +104,10 @@ class Market:
     def interest(self,i):
         # Rates are observation-date quotes; only earlier dates are eligible.
         if not self.rates: return 0.
-        d=date.fromisoformat(self.days[i])
+        d=self._dates[i]
         for j in range(i-1,max(-1,i-10),-1):
             key=self.days[j]
-            if key in self.rates and (d-date.fromisoformat(key)).days<=10:
+            if key in self.rates and (d-self._dates[j]).days<=10:
                 r=self.rates[key]
                 if not math.isfinite(r) or not -.1<=r<=.25: raise ValueError('Invalid annual cash rate')
                 return r
@@ -147,10 +148,11 @@ def simulate(m,spec,start,stop,capital=100.,cost=.0015,delay=1,shock=None,trace=
         shadow.verify(a['cash'],units,marks,costs)
     for i in range(start,stop):
         # Cash accrues over actual calendar days; observation is lagged.
-        dt=(date.fromisoformat(m.days[i])-date.fromisoformat(m.days[i-1])).days
-        earned=a['cash']*((1+m.interest(i))**(dt/365)-1)
+        dt=(m._dates[i]-m._dates[i-1]).days
+        rate=m.interest(i)
+        earned=a['cash']*((1+rate)**(dt/365)-1)
         a['cash']+=earned; interest+=earned
-        shadow.accrue(m.interest(i),dt)
+        shadow.accrue(rate,dt)
         j=i-delay
         signal=m.regime(j) if j>=200 else {'regime':'warmup','vol':1.}
         mark()

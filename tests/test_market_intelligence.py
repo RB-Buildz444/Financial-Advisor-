@@ -64,3 +64,15 @@ class MarketIntelligenceTests(unittest.TestCase):
         self.assertEqual(len(rows),1)
         self.assertEqual(rows[0]['baseline'],'2026-12-18')
         self.assertAlmostEqual(rows[0]['excess_return'],.08)
+
+    def test_event_experiment_uses_et_decision_date(self):
+        from advisor import intelligence_experiments as ie
+        # 2026-12-18 02:15 UTC is 2026-12-17 21:15 ET.
+        late_utc=datetime(2026,12,18,2,15,tzinfo=timezone.utc)
+        people,flows=mi.form4(XML,FILING)
+        ledger={'filings':{FILING['id']+':ABC':{**FILING,'people':people,'transactions':flows,
+                'detail_status':'parsed','detail_seen_at':late_utc.isoformat()}}}
+        history={'SPY':[{'date':'2026-12-16','o':100,'c':100},{'date':'2026-12-17','o':100,'c':100}],
+                 'ABC':[{'date':'2026-12-16','o':100,'c':100},{'date':'2026-12-17','o':100,'c':100}]}
+        res=ie.advance(ledger,history,late_utc)
+        self.assertEqual(res['pending']['decision_date'],'2026-12-17')

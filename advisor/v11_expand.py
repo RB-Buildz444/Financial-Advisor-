@@ -190,6 +190,7 @@ def prospective_prices(now):
         return {},'not_configured'
     from . import data
     # Existing validated read-only data adapter. Do not borrow any private credentials.
+    saved={k:os.environ.get(k) for k in ('ALPACA_API_KEY','ALPACA_API_SECRET','ALPACA_FEED')}
     os.environ['ALPACA_API_KEY']=os.environ['V11_ALPACA_API_KEY']
     os.environ['ALPACA_API_SECRET']=os.environ['V11_ALPACA_API_SECRET']
     os.environ['ALPACA_FEED']='iex'
@@ -198,12 +199,21 @@ def prospective_prices(now):
         return h,'validated_calendar_'+feed
     except Exception as exc:
         return {},'unavailable_'+type(exc).__name__
+    finally:
+        for k,v in saved.items():
+            if v is None: os.environ.pop(k,None)
+            else: os.environ[k]=v
 
-def sector_study(row,history):
+def sector_study(row,history,index=None):
     out={}
     for s in row['direct_candidates']:
         sector=v11.SECTORS.get(s)
         if sector and history.get(sector):
-            out[s]={'benchmark':sector,'status':'sector_proxy_descriptive',
-                    'results':v11.study(dict(row,direct_candidates=[s]),dict(history,SPY=history[sector]))[s]}
+            if index is not None and sector in index[2]:
+                sec_map=index[2][sector]
+                sector_index=(sorted(sec_map),sec_map,index[2])
+                res=v11.study(dict(row,direct_candidates=[s]),history,index=sector_index)[s]
+            else:
+                res=v11.study(dict(row,direct_candidates=[s]),dict(history,SPY=history[sector]))[s]
+            out[s]={'benchmark':sector,'status':'sector_proxy_descriptive','results':res}
     return out

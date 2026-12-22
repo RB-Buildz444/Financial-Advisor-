@@ -164,9 +164,9 @@ def execute(args):
         if not args.no_context:
             stage='research'
             v5.health(args.output,mode,stage,'running')
-            result=context.collect_context(args.output,include_slow=not args.research_only)
+            result=context.collect_context(args.output,include_slow=not args.research_only,write_latest=False)
             if result:
-                result=intelligence.enrich(args.output,result,state,slow=not args.research_only,history=None if args.research_only else history)
+                result=intelligence.enrich(args.output,result,state,slow=not args.research_only,history=None if args.research_only else history,write_latest=False)
                 ledger_path=args.output/'v4_intelligence.json'
                 if ledger_path.exists():
                     result['v5_signal_review']=v5.signal_review(json.loads(ledger_path.read_text()))

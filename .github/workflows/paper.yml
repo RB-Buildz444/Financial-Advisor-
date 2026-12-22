@@ -25,9 +25,21 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
+      - name: Read public legal data only
+        id: legal
+        continue-on-error: true
+        if: inputs.mode == 'daily' || github.event.schedule == '15 2 * * 2-6'
+        uses: actions/checkout@v5
+        with:
+          repository: RB-Buildz444/Financial-Advisor-
+          ref: v10-research
+          path: public-events
+          sparse-checkout: research-v11
+          persist-credentials: false
       - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
       - name: Update private portfolio or research
+        id: advisor_run
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
@@ -36,20 +48,28 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MODE: ${{ inputs.mode }}
+          LEGAL_STATUS: ${{ steps.legal.outcome }}
         run: |
           if [[ "$MODE" == research || "$EVENT_SCHEDULE" == '15 15,17,19,21 * * 1-5' ]]; then
             python -m advisor.run --research-only
           else
-            python -m advisor.run
+            args=()
+            if [[ "$LEGAL_STATUS" == success ]]; then
+              args+=(--legal-archive public-events/research-v11)
+            else
+              echo "::warning::Legal archive unavailable. Legal and linked signals will abstain."
+            fi
+            python -m advisor.run "${args[@]}"
           fi
       - name: Persist private checkpoint
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           git config user.name 'financial-advisor[bot]'
           git config user.email 'financial-advisor[bot]@users.noreply.github.com'
-          for f in output/operations.json output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/research; do
+          for f in output/operations.json output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/v12_research.json output/v12_started.json output/research output/cache/sec-directory.json output/cache/v4-candidate-filings.json output/cache/public-filings.json output/cache/institutional-holdings.json output/cache/government-awards.json output/cache/official-corporate-links.json output/cache/federal-reserve-publications.json; do
             if [[ -e "$f" ]]; then git add -f -- "$f"; fi
           done
           if ! git diff --cached --quiet; then
@@ -57,3 +77,18 @@ jobs:
             git push
           fi
           if [[ -f output/latest.md ]]; then cat output/latest.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Preserve completed checkpoint and failure health
+        if: failure() && steps.advisor_run.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          git config user.name 'financial-advisor[bot]'
+          git config user.email 'financial-advisor[bot]@users.noreply.github.com'
+          for f in output/state.json output/operations.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/v12_research.json output/v12_started.json; do
+            if [[ -f "$f" ]]; then git add -f -- "$f"; fi
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m 'Preserve private checkpoint after failure'
+            git push
+          fi

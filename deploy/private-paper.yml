@@ -118,5 +118,5 @@ jobs:
           done
           if ! git diff --cached --quiet; then
             git commit -m 'Preserve private checkpoint after failure'
+            git push
           fi
-          git push

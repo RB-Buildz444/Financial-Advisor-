@@ -27,6 +27,7 @@ class Fetch:
     def __init__(self,budget=32,now=None,previous_health=()):
         self.remaining=budget;self.requests=0;self.memo={};self.cache_hits=0
         self.now=now or datetime.now(timezone.utc);self.provider_requests={};self.cooldowns={}
+        self._opener_pair=(None,None)
         for run in previous_health:
             for name,h in run.get('sources',{}).items():
                 if name.startswith('courtlistener') or name in ('supreme_court','historical_court'):
@@ -61,7 +62,9 @@ class Fetch:
             try:
                 agent=os.environ.get('SEC_USER_AGENT') if source in ('sec','sec_data') else 'FinancialAdvisorResearch/11'
                 req=Request(url,headers={'User-Agent':agent or 'FinancialAdvisorResearch/11','Accept':'application/json, application/rss+xml, application/xml, text/xml',**(headers or {})})
-                with build_opener(NoRedirect()).open(req,timeout=8) as resp:
+                if self._opener_pair[0] is not build_opener:
+                    self._opener_pair=(build_opener,build_opener(NoRedirect()))
+                with self._opener_pair[1].open(req,timeout=8) as resp:
                     raw=resp.read(2_000_001)
                     if len(raw)>2_000_000:raise ValueError('response size limit')
                     self.memo[key]=raw
@@ -253,11 +256,12 @@ def main():
     qdoc['checksum']=v8.digest(qdoc['rows'])
     if qarchive:qarchive.put(qdoc)
     v8.atomic_json(qpath,qdoc)
+    study_idx=v11.study_index(study_history)
     report=dict(version=11,quality_version='11.9.1',quality=audit,collected_at=now.isoformat(),sources=health,requests=f.requests,new_or_updated=changes['new_event_ids']+changes['meaningful_updated_event_ids'],raw_new_revisions=new,
       events=list(latest.values()),revisions=len(rows),assessments=sorted(assessments,key=lambda r:(-r['research_priority'],r['event_id'])),
       **v11.summarize(rows,now),
       calendar=[dict(event_id=r['id'],date=r['upcoming_date'],status='source_reported_verify_before_use') for r in latest.values() if r['upcoming_date'] and r['upcoming_date']>=now.date().isoformat()],
-      event_studies={r['revision']:v11.study(r,study_history) for r in first.values()},sector_studies={r['revision']:expand.sector_study(r,study_history) for r in first.values() if r['direct_candidates']},
+      event_studies={r['revision']:v11.study(r,study_history,index=study_idx) for r in first.values()},sector_studies={r['revision']:expand.sector_study(r,study_history,index=study_idx) for r in first.values() if r['direct_candidates']},
       market_history_status=price_status,prospective_price_status=live_status,price_symbols=sorted(history),financial_impacts=impacts,historical_studies=historical,tournament=tournament,
       relationships_status='reviewed_input' if edges else 'no_reviewed_relationships',
       corporate_context_status=ctx_health['status'],corporate_context=ctx,

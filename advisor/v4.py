@@ -89,6 +89,12 @@ def risk(state,history=None):
     if not state: return []
     accounts=[('100',state['account'])]+[(k,v['account']) for k,v in state.get('capital_tiers',{}).get('accounts',{}).items()]
     rows=[]
+    returns_cache={}
+    def returns(s):
+        if s not in returns_cache:
+            bars=history.get(s,[])[-61:]
+            returns_cache[s]={b['date']:b['c']/p['c']-1 for p,b in zip(bars,bars[1:]) if p['c']>0}
+        return returns_cache[s]
     for key,a in accounts:
         equity=engine.equity(a)
         positions=a.get('positions') or ({a['asset']:a['holding']} if a.get('holding',0)>0 and a.get('asset') else {})
@@ -97,13 +103,11 @@ def risk(state,history=None):
         for s,w in weights.items(): groups[SECTORS.get(s,'unmapped_or_broad_fund')]+=w
         pairs=[]
         if history:
-            def returns(s):
-                bars=history.get(s,[])[-61:]
-                return {b['date']:b['c']/p['c']-1 for p,b in zip(bars,bars[1:]) if p['c']>0}
             syms=sorted(weights)
             for i,s in enumerate(syms):
+                x=returns(s)
                 for t in syms[i+1:]:
-                    x,y=returns(s),returns(t); days=sorted(x.keys()&y.keys())
+                    y=returns(t); days=sorted(x.keys()&y.keys())
                     if len(days)<30: continue
                     xs,ys=[x[d] for d in days],[y[d] for d in days]
                     if stdev(xs)>0 and stdev(ys)>0:
@@ -193,12 +197,15 @@ def enrich(output,snapshot,state,history,now):
     intel=snapshot.get('market_intelligence',{})
     companies=source.get('data',{}).get('companies',{})
     rows=opportunities(intel,companies,now)
+    wanted=[r['symbol'] for r in rows if r['outside_existing_universe']][:5]
     scan=context.cached('v4-candidate-filings',lambda t:followup(t,companies,rows),now,output/'cache',21600) if companies else {'status':'not_collected','data':{}}
+    if companies and scan.get('cached') and not set(wanted)<=set(scan.get('data',{}).get('companies',{})):
+        scan=context.cached('v4-candidate-filings',lambda t:followup(t,companies,rows),now,output/'cache',0)
     details=scan.get('data',{}).get('companies',{})
     for row in rows:
         row['followup']=details.get(row['symbol'],{'status':'not_collected'})
         facts=snapshot.get('fundamentals',{}).get('data',{}).get('companies',{}).get(row['symbol'],{}).get('facts',{})
-        row['financial_context']={k:v for k,v in facts.items() if k in ('NetIncomeLoss','Assets','EarningsPerShareDiluted')}
+        row['financial_context']={k:v for k,v in facts.items() if k in ('RevenueFromContractWithCustomerExcludingAssessedTax','Revenues','NetIncomeLoss','Assets','EarningsPerShareDiluted')}
     reliability=forward(ledger,rows,history,now)
     latest={'status':'research_only','collected_at':now.isoformat(),'directory_status':source['status'],
             'opportunities':rows,'risk':risk(state,history),'calendar':calendar(intel,now),

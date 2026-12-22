@@ -32,26 +32,51 @@ def candidates():
     return result
 
 
-def target(strategy, history, i):
+def build_index(history):
+    """Precompute close arrays and prefix sums for O(1) rolling means."""
+    closes = {}
+    prefix = {}
+    for symbol, bars in history.items():
+        cs = [b['c'] for b in bars]
+        ps = [0.0] * (len(cs) + 1)
+        acc = 0.0
+        for idx, val in enumerate(cs):
+            acc += val
+            ps[idx + 1] = acc
+        closes[symbol] = cs
+        prefix[symbol] = ps
+    return closes, prefix
+
+
+def target(strategy, history, i, index=None):
     if strategy.kind == 'cash':
         return CASH
     if strategy.kind == 'benchmark':
         return BENCHMARK
     if i < max(strategy.lookback, strategy.trend):
         return CASH
+    if index is None:
+        index = build_index(history)
+    closes, prefix = index
     scores = []
-    for symbol, bars in history.items():
-        close = bars[i]['c']
-        slow = mean(b['c'] for b in bars[i-strategy.trend+1:i+1])
-        momentum = close / bars[i-strategy.lookback]['c'] - 1
+    lb = strategy.lookback
+    tr = strategy.trend
+    th = strategy.threshold
+    kind = strategy.kind
+    for symbol in closes:
+        cs = closes[symbol]
+        ps = prefix[symbol]
+        close = cs[i]
+        slow = (ps[i + 1] - ps[i - tr + 1]) / tr
         if close < slow:
             continue
-        if strategy.kind == 'momentum' and momentum > strategy.threshold:
+        momentum = close / cs[i - lb] - 1
+        if kind == 'momentum' and momentum > th:
             scores.append((momentum, symbol))
-        elif strategy.kind == 'reversion' and momentum < -strategy.threshold:
+        elif kind == 'reversion' and momentum < -th:
             scores.append((-momentum, symbol))
-        elif strategy.kind == 'trend':
-            fast = mean(b['c'] for b in bars[i-strategy.lookback+1:i+1])
+        elif kind == 'trend':
+            fast = (ps[i + 1] - ps[i - lb + 1]) / lb
             if fast > slow:
                 scores.append((fast / slow - 1, symbol))
     return max(scores)[1] if scores else CASH
@@ -116,10 +141,12 @@ def step(a, history, i, desired=None, cost_rate=COST):
     return fills
 
 
-def simulate(s, history, start, stop, cost_rate=COST):
+def simulate(s, history, start, stop, cost_rate=COST, index=None):
+    if index is None:
+        index = build_index(history)
     a = account()
     for i in range(start, stop):
-        step(a, history, i, target(s, history, i-1),cost_rate=cost_rate)
+        step(a, history, i, target(s, history, i-1, index=index), cost_rate=cost_rate)
     ret = equity(a)/START-1
     return {'return':ret,'drawdown':a['max_drawdown'],'trades':a['trades'],
             'score':ret-a['max_drawdown'], 'costs':a['costs']}
@@ -132,7 +159,8 @@ def search(history, end):
     split = end-126; start = split-252
     if start < 121:
         raise ValueError('Need at least 499 complete daily sessions')
-    ranked = [(s, simulate(s, history, start, split)) for s in candidates()]
+    index = build_index(history)
+    ranked = [(s, simulate(s, history, start, split, index=index)) for s in candidates()]
     ranked.sort(key=lambda x:(x[1]['score'], x[0].name), reverse=True)
     shortlist = ranked[:8]
     for s, m in ranked:
@@ -140,7 +168,7 @@ def search(history, end):
             shortlist.append((s,m))
     results = []
     for s,m in shortlist:
-        v = simulate(s,history,split,end)
+        v = simulate(s,history,split,end,index=index)
         results.append({'strategy':asdict(s),'name':s.name,'training':m,'validation':v})
     results.sort(key=lambda x:(x['validation']['score'], x['name']),reverse=True)
     winner = next((x for x in results if x['validation']['score'] > 0 and x['validation']['return'] > 0 and x['training']['score']>0), None)

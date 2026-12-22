@@ -1,7 +1,7 @@
 """Research-only opportunity discovery and isolated, timestamped paper experiment."""
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
-from . import engine as e, v3
+from . import data, engine as e, v3
 
 def stamp(s):
     try:
@@ -96,7 +96,7 @@ def advance(ledger,history,now):
                 candidates.append((pub,key,f['symbol']))
         if candidates:
             _,key,symbol=max(candidates)
-            x['pending']={'symbol':symbol,'decision_date':now.date().isoformat(),'observed_at':now.isoformat(),'filing':key}
+            x['pending']={'symbol':symbol,'decision_date':now.astimezone(data.ET).date().isoformat(),'observed_at':now.isoformat(),'filing':key}
             x['consumed'].append(key)
             x['events'].append({'kind':'decision',**x['pending']})
     return x

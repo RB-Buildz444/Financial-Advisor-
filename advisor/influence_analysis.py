@@ -77,7 +77,7 @@ def analyze(filings, network, observations, articles, now):
         for pid,name in owners.items():
             # SEC often uses surname-first formatting: no speculative name aliases.
             if len(name.split())<2 or len(name)<7: continue
-            if re.search(r'(?<!\\w)'+re.escape(name)+r'(?!\\w)',title,re.I):
+            if re.search(r'(?<!\w)'+re.escape(name)+r'(?!\w)',title,re.I):
                 mentions.append({'person':pid,'headline':title,'url':article.get('url'),
                     'published_at':pub.isoformat(),'symbols':article.get('symbols') or [],
                     'status':'unverified_name_mention_not_statement'})

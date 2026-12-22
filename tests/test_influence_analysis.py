@@ -21,8 +21,12 @@ class InfluenceTests(unittest.TestCase):
         now=datetime(2026,12,17,tzinfo=timezone.utc)
         net={'people':[{'id':'cik:1','name':'Example Officer'}],
              'relationships':[{'person':'cik:1','symbol':s} for s in ['ABC','DEF']]}
-        result=analyze([],net,[],[{'headline':'Example Officer speaks','created_at':now.isoformat()}],now)
+        result=analyze([],net,[],[
+            {'headline':'Example Officer speaks','created_at':now.isoformat()},
+            {'headline':'FakeExample Officerhood report','created_at':now.isoformat()}
+        ],now)
         self.assertEqual(result['cross_company_connections'][0]['symbols'],['ABC','DEF'])
+        self.assertEqual(len(result['news_mentions']),1)
         self.assertEqual(result['news_mentions'][0]['status'],'unverified_name_mention_not_statement')
 
     def test_rank_requires_distinct_baselines_and_excludes_joint_filings(self):

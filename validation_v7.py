@@ -5,7 +5,8 @@ import pandas as pd
 import pandas_market_calendars as mcal
 from advisor import v7,data
 p=Path('/tmp/market-prices.parquet')
-digest=hashlib.file_digest(p.open('rb'),'sha256').hexdigest()
+with p.open('rb') as f:
+    digest=hashlib.file_digest(f,'sha256').hexdigest()
 assert digest=='0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba',digest
 df=pd.read_parquet(p,columns=['date','ticker','open','high','low','close','volume','adj_close','source'])
 df['date']=pd.to_datetime(df.date).dt.strftime('%Y-%m-%d')

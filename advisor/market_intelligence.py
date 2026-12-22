@@ -87,11 +87,12 @@ def fetch_xml(url,agent):
         raise ValueError('Unsupported XML')
     return payload
 
-def collect(now):
+def collect(now,known_parsed=None,cache=None,mapping=None):
     agent=os.environ.get('SEC_USER_AGENT')
     if not agent: return {'status':'not_configured','filings':[]}
-    mapping=context.external('www.sec.gov','/files/company_tickers.json',agent=agent)
+    mapping=mapping if mapping is not None else context.sec_tickers(now,cache=cache,agent=agent)
     ids={x['ticker']:x['cik_str'] for x in mapping.values()}
+    known_parsed=known_parsed or set()
     rows=[]; errors=[]; parsed=0; deferred=0
     for symbol in context.STOCKS:
         if symbol not in ids:
@@ -106,7 +107,9 @@ def collect(now):
         for row in filings:
             row['people']=[]; row['transactions']=[]; row['detail_status']='metadata_only'
             if row['form'] in ('4','4/A'):
-                if parsed>=24: deferred+=1; row['detail_status']='budget_deferred'
+                if row['id']+':'+row['symbol'] in known_parsed:
+                    row['detail_status']='already_parsed'
+                elif parsed>=24: deferred+=1; row['detail_status']='budget_deferred'
                 else:
                     parsed+=1
                     try:
@@ -141,9 +144,19 @@ def government_awards(now):
                 'fields':fields,'page':page,'limit':100,'sort':'Award Amount','order':'desc'}
             req=Request(endpoint,data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Accept':'application/json',
                 'User-Agent':'Financial-Advisor research'},method='POST')
-            try:
-                with urlopen(req,timeout=20) as res: raw=json.load(res)
-            except (HTTPError,URLError,TimeoutError,OSError,ValueError):
+            raw=None
+            for attempt in range(3):
+                try:
+                    with urlopen(req,timeout=20) as res: raw=json.load(res)
+                    break
+                except HTTPError as exc:
+                    if exc.code not in (429,500,502,503,504) or attempt==2: break
+                    retry=exc.headers.get('Retry-After','')
+                    time.sleep(min(30,int(retry)) if retry.isdigit() else 2**attempt)
+                except (URLError,TimeoutError,OSError,ValueError):
+                    if attempt==2: break
+                    time.sleep(2**attempt)
+            if raw is None:
                 errors.append(codes[0]); break
             for x in raw.get('results',[]):
                 symbol=names.get(normalized_name(x.get('Recipient Name')))
@@ -204,13 +217,14 @@ def impact_observations(filings,history):
     return results
 
 def enrich(output,snapshot,now,history=None):
-    source=context.cached('public-filings',collect,now,output/'cache',21600)
-    snapshot['public_filings']=source
-    government=context.cached('government-awards',government_awards,now,output/'cache',86400)
-    snapshot['government_awards']=government
     path=output/'market_intelligence.json'
     ledger=json.loads(path.read_text()) if path.exists() else {'schema':1,'filings':{}}
     if ledger.get('schema')!=1: raise ValueError('Unknown intelligence schema')
+    known_parsed={k for k,v in ledger['filings'].items() if v.get('detail_status')=='parsed'}
+    source=context.cached('public-filings',lambda t:collect(t,known_parsed=known_parsed,cache=output/'cache'),now,output/'cache',21600)
+    snapshot['public_filings']=source
+    government=context.cached('government-awards',government_awards,now,output/'cache',86400)
+    snapshot['government_awards']=government
     for row in source.get('data',{}).get('filings',[]):
         key=row['id']+':'+row['symbol']
         old=ledger['filings'].get(key)
@@ -252,7 +266,7 @@ def enrich(output,snapshot,now,history=None):
         key=(row['manager_cik'],row['period'])
         if key not in latest or row['published_at']>latest[key]['published_at']: latest[key]=row
     changes=institutional.changes(list(latest.values()))
-    link_source=context.cached('official-corporate-links',lambda t:corporate_links.collect(t,list(ledger['filings'].values())),now,output/'cache',21600)
+    link_source=context.cached('official-corporate-links',lambda t:corporate_links.collect(t,list(ledger['filings'].values()),cache=output/'cache'),now,output/'cache',21600)
     snapshot['official_corporate_links']=link_source
     links=ledger.setdefault('corporate_link_candidates',{})
     for row in link_source.get('data',{}).get('links',[]):

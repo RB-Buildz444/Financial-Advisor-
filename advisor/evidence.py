@@ -105,22 +105,22 @@ def historical(rows, history):
     """Exploratory analogues only. Never supplied to the decision function."""
     groups = defaultdict(dict)
     first = history['SPY'][0]['date']
-    sectors = {s:{b['date']:b['c'] for b in history[s]}
-               for s in set(v11.SECTORS.values()) if s in history}
+    index = v11.study_index(history)
+    sectors = index[2]
     for row in rows:
         day = v11_quality.day(row)
         if not day or day < first:
             continue
         # Conservatively wait until after the publication calendar day.
         event = dict(row, first_seen_at=day + 'T23:59:59Z')
-        for s, horizons in v11.study(event, history).items():
+        for s, horizons in v11.study(event, history, index=index).items():
             for n, outcome in horizons.items():
                 if outcome['status'] != 'descriptive_only':
                     continue
                 a, b = outcome['baseline'], outcome['end']
                 sector = v11.SECTORS.get(s)
                 relative = None
-                if sector in history:
+                if sector in sectors and a in sectors[sector] and b in sectors[sector]:
                     prices = sectors[sector]
                     relative = outcome['return_'] - (prices[b] / prices[a] - 1)
                 for topic in row['topics']:

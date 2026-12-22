@@ -45,9 +45,9 @@ jobs:
       - name: Optional pinned historical prices
         run: |
           if ! test -f /tmp/market-prices.parquet; then
-            curl -fsSL --retry 1 --max-time 120 https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet -o /tmp/market-prices.parquet.tmp && mv /tmp/market-prices.parquet.tmp /tmp/market-prices.parquet || true
+            curl -fsSL --retry 1 --max-time 120 https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet -o /tmp/market-prices.parquet.tmp && echo '0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba  /tmp/market-prices.parquet.tmp' | sha256sum -c && mv /tmp/market-prices.parquet.tmp /tmp/market-prices.parquet || rm -f /tmp/market-prices.parquet.tmp
           fi
-          python -m pip install pandas pyarrow pandas-market-calendars || true
+          python -m pip install 'pandas>=2' 'pyarrow>=15' 'pandas-market-calendars>=5.1,<6'
       - name: Bounded public collection
         env:
           GH_TOKEN: ${{ github.token }}

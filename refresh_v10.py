@@ -35,7 +35,10 @@ def main():
     sha=asset.get('digest','')
     if not sha.startswith('sha256:') or len(sha)!=71: raise ValueError('Missing release digest')
     path=a.output.parent/'refresh-prices.parquet'; path.parent.mkdir(parents=True,exist_ok=True)
-    if not path.exists() or hashlib.file_digest(path.open('rb'),'sha256').hexdigest()!=sha[7:]:
+    def sha256_file(p):
+        with p.open('rb') as fh:
+            return hashlib.file_digest(fh,'sha256').hexdigest()
+    if not path.exists() or sha256_file(path)!=sha[7:]:
         temp=path.with_suffix('.tmp')
         with urlopen(Request(asset['browser_download_url'],headers={'User-Agent':'FinancialAdvisorResearch/10'}),timeout=90) as resp,temp.open('wb') as f:
             import shutil

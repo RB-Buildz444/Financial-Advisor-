@@ -45,15 +45,25 @@ def collect(now):
     for cik,name in MANAGERS.items():
         try:
             raw=context.external('data.sec.gov',f'/submissions/CIK{int(cik):010d}.json',agent=agent)
-            recent=raw['filings']['recent']; selected=[]; amended=set()
-            for i,form in enumerate(recent['form']):
-                if form not in ('13F-HR','13F-HR/A'): continue
-                accepted=datetime.fromisoformat(recent['acceptanceDateTime'][i].replace('Z','+00:00'))
-                period=recent['reportDate'][i]
-                if accepted.tzinfo is None or accepted>now or period<'2023-01-01': continue
-                if form.endswith('/A'): amended.add(period); continue
-                if any(x[0]==period for x in selected): continue
-                selected.append((period,accepted,recent['accessionNumber'][i],recent['primaryDocument'][i]))
+            pages=[raw.get('filings',{}).get('recent',{})]
+            def scan_page(page):
+                for i,form in enumerate(page.get('form',[])):
+                    if form not in ('13F-HR','13F-HR/A'): continue
+                    accepted=datetime.fromisoformat(page['acceptanceDateTime'][i].replace('Z','+00:00'))
+                    period=page['reportDate'][i]
+                    if accepted.tzinfo is None or accepted>now or period<'2023-01-01': continue
+                    if form.endswith('/A'): amended.add(period); continue
+                    if any(x[0]==period for x in selected): continue
+                    selected.append((period,accepted,page['accessionNumber'][i],page['primaryDocument'][i]))
+            selected=[]; amended=set()
+            scan_page(pages[0])
+            if len(selected)<2:
+                for entry in raw.get('filings',{}).get('files',[])[:3]:
+                    fname=entry.get('name','')
+                    if not re.fullmatch(r'CIK\d+-submissions-\d+\.json',fname): continue
+                    time.sleep(.25)
+                    scan_page(context.external('data.sec.gov','/submissions/'+fname,agent=agent))
+                    if len(selected)>=2: break
             for period,accepted,acc,primary in sorted(selected,reverse=True)[:2]:
                 if not re.fullmatch(r'\d{10}-\d{2}-\d{6}',acc): continue
                 base=f'/Archives/edgar/data/{cik}/{acc.replace("-","")}/'

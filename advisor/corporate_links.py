@@ -42,10 +42,10 @@ def candidates(text,issuer,mapping):
                 if len(results)>=20: return list(results.values())
     return list(results.values())
 
-def collect(now,filings):
+def collect(now,filings,cache=None,mapping=None):
     agent=os.environ.get('SEC_USER_AGENT')
     if not agent: return {'status':'not_configured','links':[]}
-    mapping=context.external('www.sec.gov','/files/company_tickers.json',agent=agent)
+    mapping=mapping if mapping is not None else context.sec_tickers(now,cache=cache,agent=agent)
     rows=[]; failures=[]
     selected=sorted([r for r in filings if r.get('form')=='8-K' and set(r.get('items',[]))&{'1.01','2.01','8.01'}],key=lambda r:r['published_at'],reverse=True)[:6]
     for f in selected:

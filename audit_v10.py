@@ -11,7 +11,7 @@ from validation_v8 import load_market
 def yahoo(first):
     import yfinance as yf
     # Serial requests, isolated cache and bounded retries avoid SQLite write contention.
-    out={}
+    out={}; errors={}
     with tempfile.TemporaryDirectory() as cache:
         yf.set_tz_cache_location(cache)
         for batch_start in range(0,len(first),5):
@@ -24,11 +24,14 @@ def yahoo(first):
                     for s in batch:
                         if s in prices:
                             rows=[{'date':d.date().isoformat(),'c':float(x)} for d,x in prices[s].dropna().items() if x>0]
-                            if rows: out[s]=rows
+                            if rows: out[s]=rows; errors.pop(s,None)
                     if all(s in out for s in batch): break
-                except Exception: pass
+                except Exception as exc:
+                    for s in batch:
+                        if s not in out:
+                            errors[s]=type(exc).__name__+': '+str(exc)[:120]
                 if attempt==0: time.sleep(2)
-    return out
+    return out,errors
 
 def stooq(first):
     out={}; errors={}
@@ -54,7 +57,7 @@ def main():
     p.add_argument('--second-source',type=Path); p.add_argument('--output',type=Path,required=True)
     a=p.parse_args(); first=load_market(a.prices,'fixed_20')
     providers={}; errors={}
-    try: providers['Yahoo_adjusted']=yahoo(first)
+    try: providers['Yahoo_adjusted'],errors['Yahoo_adjusted']=yahoo(first)
     except Exception as exc: providers['Yahoo_adjusted']={}; errors['Yahoo_adjusted']=type(exc).__name__
     providers['Stooq_candidate'],errors['Stooq_candidate']=stooq(first)
     if a.second_source:

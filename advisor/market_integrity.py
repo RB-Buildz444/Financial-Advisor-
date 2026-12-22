@@ -24,6 +24,7 @@ def cash_ratio(event, prior_date, raw_close, adjusted_close):
 
 def cash_events(df, dates, excluded):
     """Use last valid raw close, never a carried quote or post-close trade."""
+    import pandas as pd
     settlements={}; records=[]
     for event in EVENTS:
         s=event['ticker']; day=event['date']
@@ -33,7 +34,7 @@ def cash_events(df, dates, excluded):
         elif s in excluded: rec['reason']='ambiguous security identity'
         else:
             series=df[(df.ticker==s)&df.trade].sort_values('date')
-            cutoff=__import__('pandas').Timestamp(day)
+            cutoff=pd.Timestamp(day)
             prior=series[series.date<cutoff]
             if prior.empty or not series[series.date>=cutoff].empty:
                 rec['reason']='missing prior trade or contradictory trade at/after closing'

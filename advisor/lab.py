@@ -25,7 +25,8 @@ def generated(history,end):
     for n in (4,7,12):
         for t in (40,80):
             pool.append(e.Strategy('reversion',n,t,round(scale*n**.5,4)))
-    return [s for s in dict.fromkeys(pool) if s not in set(e.candidates())][:24]
+    existing=set(e.candidates())
+    return [s for s in dict.fromkeys(pool) if s not in existing][:24]
 
 def discover(history,end):
     """Disjoint 252/63/63 windows. Holdout is diagnostic only.
@@ -35,12 +36,13 @@ def discover(history,end):
     if start<121: raise ValueError('Need 499 complete sessions')
     extra=generated(history,val)
     pool=list(dict.fromkeys(e.candidates()+extra))
-    train=[(s,e.simulate(s,history,start,val)) for s in pool]
+    index=e.build_index(history)
+    train=[(s,e.simulate(s,history,start,val,index=index)) for s in pool]
     train.sort(key=lambda x:(x[1]['score'],x[0].name),reverse=True)
     shortlist=list(dict.fromkeys([s for s,_ in train[:8]]+[next(s for s,_ in train if s.kind==k) for k in ('cash','benchmark','momentum','trend','reversion')]))
     lookup=dict(train)
     rows=[{'strategy':asdict(s),'name':s.name,'training':lookup[s],
-           'validation':e.simulate(s,history,val,hold)} for s in shortlist]
+           'validation':e.simulate(s,history,val,hold,index=index)} for s in shortlist]
     rows.sort(key=lambda x:(x['validation']['score'],x['name']),reverse=True)
     best=next((x for x in rows if x['training']['score']>0 and x['validation']['score']>0 and x['validation']['return']>0),None)
     winner=e.Strategy(**best['strategy']) if best else e.Strategy('cash')
@@ -49,9 +51,9 @@ def discover(history,end):
         row=next((x for x in rows if x['strategy']['kind']==kind and x['training']['score']>0 and x['validation']['score']>0),None)
         families[kind]=row['strategy'] if row else asdict(e.Strategy('cash'))
     for x in rows:
-        x['holdout']=e.simulate(e.Strategy(**x['strategy']),history,hold,end)
+        x['holdout']=e.simulate(e.Strategy(**x['strategy']),history,hold,end,index=index)
     return winner,rows,{'candidate_count':len(pool),'generated_count':len(extra),'families':families,
-        'holdout':e.simulate(winner,history,hold,end),'training_results':[{'name':s.name,'strategy':asdict(s),'metrics':m} for s,m in train], 'periods':{'training':[start,val],'validation':[val,hold],'holdout':[hold,end]}}
+        'holdout':e.simulate(winner,history,hold,end,index=index),'training_results':[{'name':s.name,'strategy':asdict(s),'metrics':m} for s,m in train], 'periods':{'training':[start,val],'validation':[val,hold],'holdout':[hold,end]}}
 
 def init(state,date):
     if 'experiments' in state: return

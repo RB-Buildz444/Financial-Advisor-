@@ -115,10 +115,12 @@ def features(history,i,n):
     out={}
     for s,b in history.items():
         closes=[x['c'] for x in b[i-60:i+1]]
-        vol=max(.0001,stdev([y/x-1 for x,y in zip(closes,closes[1:])]))
-        ret=b[i]['c']/b[i-n]['c']-1
-        out[s]={'momentum':ret,'vol':vol,'trend':b[i]['c']/mean(closes)-1,
-                'breakout':b[i]['c']/max(x['c'] for x in b[i-n:i])-1}
+        rets=[y/x-1 for x,y in zip(closes,closes[1:])]
+        avg_r=sum(rets)/60
+        vol=max(.0001,math.sqrt(sum((r-avg_r)*(r-avg_r) for r in rets)/59))
+        cur=closes[-1]
+        out[s]={'momentum':cur/b[i-n]['c']-1,'vol':vol,'trend':cur/(sum(closes)/61)-1,
+                'breakout':cur/max(x['c'] for x in b[i-n:i])-1}
     return out
 
 def target(name,history,i,legacy=None,previous=None):

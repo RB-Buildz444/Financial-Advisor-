@@ -5,6 +5,7 @@ import math
 import os
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
@@ -76,7 +77,11 @@ class GitArchive:
         info=self.api('GET','/contents/'+self.path+'?'+urlencode({'ref':self.branch}),missing=True)
         if info is None:
             return None,None
-        return checked(json.loads(base64.b64decode(info['content']))),info['sha']
+        encoded=info.get('content')
+        if not encoded and info.get('encoding')=='none' and info.get('sha'):
+            blob=self.api('GET','/git/blobs/'+info['sha'])
+            encoded=blob['content']
+        return checked(json.loads(base64.b64decode(encoded))),info['sha']
 
     def put(self, doc):
         checked(doc)
@@ -97,9 +102,9 @@ class GitArchive:
                     raise
                 if attempt==3:
                     raise
-                time.sleep(2**attempt)
+                retry=(exc.headers or {}).get('Retry-After','') if isinstance(exc,HTTPError) else ''
+                time.sleep(min(60,int(retry)) if retry.isdigit() else 2**attempt)
 
-from contextlib import contextmanager
 @contextmanager
 def urlopen_or_none(request,missing):
     try:

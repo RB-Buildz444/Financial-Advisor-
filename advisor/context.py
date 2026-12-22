@@ -57,10 +57,10 @@ def news(now):
     else: truncated=True
     return {'articles':rows,'coverage_counts':{s:sum(s in (x.get('symbols') or []) for x in rows) for s in SYMBOLS},'truncated':truncated}
 
-def fundamentals(now):
+def fundamentals(now,cache=None):
     agent=os.environ.get('SEC_USER_AGENT')
     if not agent: return {'status':'not_configured'}
-    mapping=external('www.sec.gov','/files/company_tickers.json',agent=agent)
+    mapping=sec_tickers(now,cache=cache,agent=agent)
     ids={v['ticker']:v['cik_str'] for v in mapping.values()}
     cutoff=(now.astimezone(ET).date()-timedelta(days=1)).isoformat()
     results={}
@@ -100,9 +100,9 @@ def macro(now):
     return {'status':'ok' if good==len(MACRO) else ('partial' if good else 'unavailable'),'vintage':vintage,'series':results}
 
 def intraday(now):
-    import pandas_market_calendars as mcal
+    from .data import nyse_calendar
     day=now.astimezone(ET).date()
-    schedule=mcal.get_calendar('NYSE').schedule(start_date=day,end_date=day)
+    schedule=nyse_calendar().schedule(start_date=day,end_date=day)
     if schedule.empty: return {'status':'market_closed'}
     start=schedule.iloc[0]['market_open'].to_pydatetime()
     close=schedule.iloc[0]['market_close'].to_pydatetime()
@@ -131,6 +131,21 @@ def intraday(now):
             'bars':len(ts),'first_bar':stamp(ts[0]),'last_bar':stamp(ts[-1])}
     return {'status':'ok' if rows else 'no_data','as_of':stamp(end),'feed':params['feed'],'truncated':truncated,'symbols':rows}
 
+def sec_tickers(now,cache=None,agent=None):
+    """Reuse cached SEC company directory when available to avoid repeat downloads."""
+    agent=agent or os.environ.get('SEC_USER_AGENT')
+    if not agent: raise RuntimeError('SEC_USER_AGENT required')
+    if cache is not None:
+        path=cache/'sec-directory.json'
+        if path.exists():
+            try:
+                old=json.loads(path.read_text()); age=(now-datetime.fromisoformat(old['collected_at'])).total_seconds()
+                companies=old.get('data',{}).get('companies',{})
+                if 0<=age<7*86400 and old.get('status')=='ok' and companies:
+                    return {str(i):{'ticker':s,'cik_str':v['cik'],'title':v['name']} for i,(s,v) in enumerate(companies.items())}
+            except (ValueError,OSError,KeyError,TypeError): pass
+    return external('www.sec.gov','/files/company_tickers.json',agent=agent)
+
 def cached(name,fetch,now,cache,ttl):
     path=cache/(name+'.json')
     if path.exists():
@@ -146,15 +161,16 @@ def cached(name,fetch,now,cache,ttl):
     except (RuntimeError,ValueError,KeyError,TypeError,OSError):
         return {'collected_at':stamp(now),'status':'unavailable','cached':False}
 
-def collect_context(output,now=None,include_slow=True):
+def collect_context(output,now=None,include_slow=True,write_latest=True):
     now=now or datetime.now(timezone.utc); cache=output/'cache'
     feed=os.environ.get('ALPACA_FEED','iex')
     if feed not in ('iex','sip'): raise ValueError('Unsupported feed')
     result={'collected_at':stamp(now),'purpose':'research only; no order execution or historical backfill',
         'news':cached('news',news,now,cache,1800),'intraday':cached('intraday-'+feed,intraday,now,cache,600)}
     if include_slow:
-        result['fundamentals']=cached('fundamentals',fundamentals,now,cache,43200)
+        result['fundamentals']=cached('fundamentals',lambda t:fundamentals(t,cache=cache),now,cache,43200)
         result['macro']=cached('macro',macro,now,cache,43200)
     atomic_json(output/'research'/(now.strftime('%Y-%m-%dT%H%M%SZ')+'.json'),result)
-    atomic_json(output/'research_latest.json',result)
+    if write_latest:
+        atomic_json(output/'research_latest.json',result)
     return result

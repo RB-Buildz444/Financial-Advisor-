@@ -1,4 +1,5 @@
 """Independent dollar-value shadow ledger and financial release gates."""
+from datetime import date
 import math
 from statistics import mean
 
@@ -75,7 +76,7 @@ def daily_bound(m,start,stop,capital):
     for i in range(start,stop):
         o,c=m.columns['SPY'][:2]
         gap=float(o[i]/c[i-1]); intra=float(c[i]/o[i])
-        days=(__import__('datetime').date.fromisoformat(m.days[i])-__import__('datetime').date.fromisoformat(m.days[i-1])).days
+        days=(date.fromisoformat(m.days[i])-date.fromisoformat(m.days[i-1])).days
         cash=(1+max(0.,m.interest(i)))**(days/365)
         value*=max(1.,gap)*max(1.,intra)*cash
     return value

@@ -55,14 +55,14 @@ def plain(s,limit=500):
 def norm(s):return ' '.join(re.findall(r'[a-z0-9]+',s.lower()))
 def matching_aliases(text):
     n=norm(text).split()
-    # Cache only within an unchanged registry; configuration clears this cache.
-    if not getattr(matches,'index',None) or matches.size!=len(COMPANIES):
+    key=tuple(sorted((s,tuple(aliases)) for s,aliases in COMPANIES.items()))
+    if getattr(matches,'index',None) is None or getattr(matches,'key',None)!=key:
         index=defaultdict(list)
         for s,aliases in COMPANIES.items():
             for alias in aliases:
                 words=tuple(norm(alias).split())
                 if words:index[words[0]].append((words,s))
-        matches.index=index;matches.size=len(COMPANIES)
+        matches.index=index;matches.key=key;matches.size=len(COMPANIES)
     found=defaultdict(set)
     for i,w in enumerate(n):
         for a,s in matches.index.get(w,()):
@@ -231,14 +231,21 @@ def assess(row,edges=(),context=()):
         channels=[dict(topic=t,possible_mechanism=MECHANISMS.get(t,'financial exposure requires review')) for t in row['topics']],
         related_context=[r for r in context if r['symbol'] in direct and stamp(r['published_at'])<=cutoff][:20],
         promotion_authorized=False)
-def study(row,history):
+def study_index(history):
+    by_symbol={s:{x['date']:x['c'] for x in bars} for s,bars in history.items()}
+    bm=by_symbol.get('SPY',{})
+    return sorted(bm),bm,by_symbol
+def study(row,history,index=None):
     """First-seen-time baseline, full later sessions; descriptive, never causal."""
     from zoneinfo import ZoneInfo
     cutoff=stamp(row['first_seen_at']).astimezone(ZoneInfo('America/New_York')).date().isoformat()
-    bm={x['date']:x['c'] for x in history.get('SPY',[])}
-    days=sorted(bm);start=next((i for i,x in enumerate(days) if x>cutoff),len(days));out={}
+    if index is None:
+        days,bm,by_symbol=study_index(history)
+    else:
+        days,bm,by_symbol=index
+    start=next((i for i,x in enumerate(days) if x>cutoff),len(days));out={}
     for s in row['direct_candidates']:
-        vals={x['date']:x['c'] for x in history.get(s,[])};result={}
+        vals=by_symbol.get(s,{});result={}
         for n in HORIZONS:
             if start+n>=len(days):result[str(n)]={'status':'pending'};continue
             a,b=days[start],days[start+n]

@@ -59,5 +59,23 @@ class V9Tests(unittest.TestCase):
         self.assertEqual(v9.holdout_status(history())['observed_future_sessions'],0)
         self.assertFalse(v9.holdout_status(history())['unseen_validation_passed'])
 
+    def test_large_contents_blob_fallback(self):
+        import base64
+        payload=checkpoint({'k':'v'})
+        encoded=base64.b64encode(v8.canonical(payload).encode()).decode()
+        archive=object.__new__(v9.GitArchive)
+        archive.path='p.json'; archive.branch='b'
+        calls=[]
+        def fake_api(method,path,body=None,missing=False):
+            calls.append(path)
+            if path.startswith('/contents/'):
+                return {'content':'','encoding':'none','sha':'abc123'}
+            return {'content':encoded,'encoding':'base64'}
+        archive.api=fake_api
+        doc,sha=archive.read()
+        self.assertEqual(doc,payload)
+        self.assertEqual(sha,'abc123')
+        self.assertEqual(calls[1],'/git/blobs/abc123')
+
 if __name__=='__main__':
     unittest.main()

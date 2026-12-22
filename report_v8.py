@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from advisor import v8
+from advisor import v7, v8
 
 def main():
     p=argparse.ArgumentParser()
@@ -23,7 +23,7 @@ def main():
         rows.extend(doc['rows'].values())
         if f.with_name('metrics.json').exists():
             metrics[key]=json.loads(f.with_name('metrics.json').read_text())
-    expected=14 if a.quick else 168
+    expected=len(v8.cases(v7.WARMUP+100,'continuous',a.quick))
     required={u+'/'+w for u in ('fixed_20','etf_only') for w in ('continuous','early','late')}
     complete=set(shards)==required and all(n==expected for n in shards.values())
     report=v8.summarize(rows)
