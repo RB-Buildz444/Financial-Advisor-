@@ -63,19 +63,21 @@ class CourtRecovery(unittest.TestCase):
             if not req.full_url.startswith(URL):
                 raise ValueError('other feeds disabled')
             requests.append(req.full_url)
-            if 2 <= len(requests) <= 5:
+            if 3 <= len(requests) <= 5:
                 raise TimeoutError()
             return io.BytesIO(b'{"results":[]}')
         opener.return_value.open.side_effect = respond
         first = c.Fetch(now=NOW)
         _, health = c.collect(NOW,first)
         self.assertEqual(len(requests),5)
-        self.assertEqual(len(first.court_pending),3)
+        self.assertEqual(len(set(requests)),4)
+        self.assertEqual(len(first.court_pending),2)
+        self.assertEqual(health['supreme_court']['failure_phase'],'opening_request')
         prev = dict(collected_at=NOW.isoformat(), sources=health, court_pending=first.court_pending)
         self.assertNotIn('example-token',json.dumps(prev))
         later = c.Fetch(now=NOW,previous_health=[prev])
         _, results = c.collect(NOW,later,previous_health=[prev])
-        self.assertEqual(len(requests),8)
+        self.assertEqual(len(requests),7)
         self.assertNotIn(requests[0],requests[5:])
         self.assertFalse(later.court_pending)
         self.assertIn('reused_completed_daily_query', {x['status'] for x in results.values()})
@@ -94,3 +96,22 @@ class CourtRecovery(unittest.TestCase):
         query = parse_qs(urlsplit(read.call_args.args[0]).query)
         self.assertEqual(query['q'],[pending['query']])
         self.assertEqual(window['start'],pending['start'])
+
+    @patch.dict(os.environ, {'COURTLISTENER_API_TOKEN':'example-token'}, clear=True)
+    @patch('collect_v11.time.sleep')
+    @patch('collect_v11.build_opener')
+    def test_all_five_searches_attempted_before_repeats(self, opener, sleep):
+        calls = []
+        def respond(req, timeout):
+            if not req.full_url.startswith(URL):
+                raise ValueError('other feeds disabled')
+            calls.append(req.full_url)
+            raise TimeoutError()
+        opener.return_value.open.side_effect = respond
+        f = c.Fetch(now=NOW)
+        with patch.object(c.expand,'discovery_symbols',return_value=['MSFT']):
+            c.collect(NOW,f)
+        self.assertEqual(len(set(calls)),5)
+        self.assertEqual(len(f.court_pending),5)
+        self.assertEqual(f.provider_requests['courtlistener'],5)
+        sleep.assert_not_called()

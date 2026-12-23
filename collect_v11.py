@@ -55,7 +55,11 @@ class Fetch:
         if key in self.memo:self.cache_hits+=1;return self.memo[key]
         p=provider(source)
         court = p == 'courtlistener'
-        attempts = 3 if court else 2
+        attempts = 2
+        if court:
+            # Reserve a first attempt for each other outstanding search.
+            available = min(self.remaining, self.LIMITS[p]-self.provider_requests.get(p,0))
+            attempts = max(1, min(3, available-getattr(self,'court_reserved',0)))
         for attempt in range(attempts):
             if p in self.cooldowns:raise DeferredSource('provider_cooldown',self.cooldowns[p].isoformat())
             if self.remaining<=0:raise DeferredSource('global_budget')
@@ -67,7 +71,9 @@ class Fetch:
                 req=Request(url,headers={'User-Agent':agent or 'FinancialAdvisorResearch/11','Accept':'application/json, application/rss+xml, application/xml, text/xml',**(headers or {})})
                 if self._opener_pair[0] is not build_opener:
                     self._opener_pair=(build_opener,build_opener(NoRedirect()))
+                phase = 'opening_request'
                 with self._opener_pair[1].open(req,timeout=30 if court else 8) as resp:
+                    phase = 'reading_response'
                     raw=resp.read(2_000_001)
                     if len(raw)>2_000_000:raise ValueError('response size limit')
                     self.memo[key]=raw
@@ -86,6 +92,8 @@ class Fetch:
                     raise
                 wait=int(retry) if retry.isdigit() else 2
             except OSError as exc:
+                if court:
+                    self.court_error_phase = phase
                 last_error=exc
                 wait=1
             if attempt+1 == attempts or not self.remaining or self.provider_requests[p]>=self.LIMITS.get(p,2):
@@ -124,7 +132,7 @@ def search_court(f, token, item, now):
     if item['name']=='supreme_court':
         params.update(type='o', court='scotus')
     url = 'https://www.courtlistener.com/api/rest/v4/search/?'+urlencode(params)
-    raw = f.json(url, 'courtlistener', {'Authorization':'Token '+token})
+    raw = f.json(url, 'courtlistener', {'Authorization':'Token '+token, 'Accept':'application/json'})
     if item['name']=='supreme_court':
         return expand.opinion_rows(raw, now)
     rr,n,bad = v11.court(raw,now)
@@ -141,7 +149,9 @@ def run_courts(f, token, plan, previous, now, run, health):
     deferred, failed = [], []
     completed = {h['query_id'] for r in previous if r['collected_at'][:10]==now.date().isoformat()
                  for h in r['sources'].values() if 'query_id' in h and h['status'] in ('ok_bounded','empty_response')}
-    for item in court_queue(plan, previous):
+    queue = list(court_queue(plan, previous))
+    untried = sum(v11.digest(item) not in completed for item in queue)
+    for item in queue:
         key = v11.digest(item)
         name = item['name']
         if name in health:
@@ -149,17 +159,28 @@ def run_courts(f, token, plan, previous, now, run, health):
         if key in completed:
             health[name] = dict(status='reused_completed_daily_query',query_id=key)
             continue
+        untried -= 1
         if f.provider_requests.get('courtlistener',0)>=f.LIMITS['courtlistener'] or f.remaining<=0:
             deferred.append(item)
             health.setdefault(name,dict(status='deferred',reason='request_budget',query_id=key))
             continue
+        f.court_reserved = untried
+        f.court_error_phase = None
+        before = f.requests
+        started = time.monotonic()
         run(name, lambda: search_court(f, token, item, now))
         result = health[name]
-        result['query_id'] = key
+        result.update(query_id=key, attempts=f.requests-before,
+                      elapsed_seconds=round(time.monotonic()-started,2))
+        if result['status']=='unavailable' and f.court_error_phase:
+            result['failure_phase'] = f.court_error_phase
+        print('CourtListener', name, result['status'], result['attempts'], 'attempts',
+              result['elapsed_seconds'], 'seconds', flush=True)
         if result['status']=='deferred':
             deferred.append(item)
         elif result['status']=='unavailable' and result.get('http_status') in (None,500,502,503,504):
             failed.append(item)
+    f.court_reserved = 0
     f.court_pending = deferred + failed
 
 
