@@ -105,3 +105,12 @@ class MarketCapture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'too late'):
             self.invoke()
         self.assertFalse(self.out.exists())
+
+    def test_incomplete_day_identifies_gaps_preserving_previous_file(self):
+        prior = self.out.with_name('refresh-prices.parquet')
+        prior.write_bytes(b'previous')
+        self.clock.now.return_value = datetime(2026,12,24,4,tzinfo=timezone.utc)
+        with self.assertRaisesRegex(ValueError,'SPY through 2026-12-22'):
+            self.invoke()
+        self.assertEqual(prior.read_bytes(), b'previous')
+        self.assertFalse(self.out.exists())

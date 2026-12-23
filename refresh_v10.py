@@ -121,13 +121,20 @@ def capture(a, status):
             shutil.copyfileobj(resp,f)
         with temp.open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()!=sha[7:]: raise ValueError('Release changed during download')
-        os.replace(temp,path)
-    df=pd.read_parquet(path,columns=['date','ticker','open','close','adj_close','source'])
+        candidate=temp
+    else:
+        candidate=path
+    df=pd.read_parquet(candidate,columns=['date','ticker','open','close','adj_close','source'])
     df['date']=pd.to_datetime(df.date).dt.strftime('%Y-%m-%d')
     df=df[df.ticker.isin(data.SYMBOLS)&(df.date<=day)&(~df.source.astype(str).str.contains('carried',case=False,na=False))]
     if df.duplicated(['date','ticker']).any(): raise ValueError('Duplicate provider row')
     latest=df[df.date==day]
-    if set(latest.ticker)!=set(data.SYMBOLS): raise ValueError('Latest session not fully available; no historical backfill')
+    missing = sorted(set(data.SYMBOLS)-set(latest.ticker))
+    if missing:
+        through = df.groupby('ticker',observed=True)['date'].max().to_dict()
+        detail = ', '.join(f"{symbol} through {through.get(symbol, 'unknown')}" for symbol in missing)
+        status['missing_symbols'] = missing
+        raise ValueError(f'Incomplete {day} release: {detail}. No historical backfill')
     bars={}
     for r in latest.itertuples(index=False):
         if not all(v10.valid(float(x)) for x in (r.open,r.close,r.adj_close)): raise ValueError('Invalid latest bar')
@@ -135,6 +142,8 @@ def capture(a, status):
     spy=df[df.ticker=='SPY'].sort_values('date').tail(201)
     if len(spy)!=201 or not all(v10.valid(float(x)) for x in spy.adj_close): raise ValueError('Insufficient trend history')
     exposure=PROTOCOL['exposure'] if float(spy.adj_close.iloc[-1])>float(spy.adj_close.iloc[:-1].mean()) else 0.
+    if candidate != path:
+        os.replace(candidate,path)
     if a.check_only:
         status['status'] = 'verified_read_only'
         print(f'Verified {len(bars)} symbols and 201 SPY sessions. No forecast written.')
