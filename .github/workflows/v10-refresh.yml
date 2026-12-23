@@ -1,7 +1,11 @@
 name: V10 public forward observation
 on:
+  push:
+    branches: [main]
+    paths: ['refresh_v10.py', '.github/workflows/v10-refresh.yml']
   schedule:
-    - cron: '20 2 * * 2-6'
+    # The provider can publish after 03:40 UTC. Recheck once after the hourly limit resets.
+    - cron: '20 2,5 * * 2-6'
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,6 +30,9 @@ jobs:
       - name: Capture fresh public observation
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -u -m refresh_v10 --output "$RUNNER_TEMP/v10/observations.json" --remote
+        run: |
+          mode=--remote
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then mode=--check-only; fi
+          python -u -m refresh_v10 --output "$RUNNER_TEMP/v10/observations.json" "$mode"
       - if: always()
         run: test ! -f output/state.json

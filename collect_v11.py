@@ -28,6 +28,7 @@ class Fetch:
         self.remaining=budget;self.requests=0;self.memo={};self.cache_hits=0
         self.now=now or datetime.now(timezone.utc);self.provider_requests={};self.cooldowns={}
         self._opener_pair=(None,None)
+        self.started=time.monotonic()
         for run in previous_health:
             for name,h in run.get('sources',{}).items():
                 if name.startswith('courtlistener') or name in ('supreme_court','historical_court'):
@@ -39,7 +40,7 @@ class Fetch:
                         except (ValueError,TypeError):pass
     def delay(self,source,exc):
         # Never retry 429 in this run. Honor both Retry-After forms, default to one hour for legal search.
-        now=self.now;until=now+timedelta(hours=1)
+        now=self.now+timedelta(seconds=time.monotonic()-self.started);until=now+timedelta(hours=1)
         retry=(exc.headers or {}).get('Retry-After','')
         try:
             if retry.isdigit():until=now+timedelta(seconds=max(60,int(retry)))
@@ -53,7 +54,9 @@ class Fetch:
         key=(source,url,tuple(sorted((headers or {}).items())))
         if key in self.memo:self.cache_hits+=1;return self.memo[key]
         p=provider(source)
-        for attempt in range(2):
+        court = p == 'courtlistener'
+        attempts = 3 if court else 2
+        for attempt in range(attempts):
             if p in self.cooldowns:raise DeferredSource('provider_cooldown',self.cooldowns[p].isoformat())
             if self.remaining<=0:raise DeferredSource('global_budget')
             if self.provider_requests.get(p,0)>=self.LIMITS.get(p,2):raise DeferredSource('provider_budget')
@@ -64,7 +67,7 @@ class Fetch:
                 req=Request(url,headers={'User-Agent':agent or 'FinancialAdvisorResearch/11','Accept':'application/json, application/rss+xml, application/xml, text/xml',**(headers or {})})
                 if self._opener_pair[0] is not build_opener:
                     self._opener_pair=(build_opener,build_opener(NoRedirect()))
-                with self._opener_pair[1].open(req,timeout=8) as resp:
+                with self._opener_pair[1].open(req,timeout=30 if court else 8) as resp:
                     raw=resp.read(2_000_001)
                     if len(raw)>2_000_000:raise ValueError('response size limit')
                     self.memo[key]=raw
@@ -73,14 +76,93 @@ class Fetch:
                 if exc.code==429:
                     until=self.delay(source,exc)
                     raise DeferredSource('rate_limited',until) from None
-                if exc.code not in (500,502,503,504) or attempt or p=='courtlistener':raise
-                retry=exc.headers.get('Retry-After','')
-                if retry.isdigit() and int(retry)>10:raise
-                time.sleep(int(retry) if retry.isdigit() else 2)
-            except OSError:
-                if attempt or p=='courtlistener':raise
-                time.sleep(1)
+                if exc.code not in (500,502,503,504):
+                    raise
+                last_error=exc
+                retry=(exc.headers or {}).get('Retry-After','')
+                if court and retry:
+                    raise DeferredSource('provider_cooldown', self.delay(source,exc)) from None
+                if retry.isdigit() and int(retry)>10:
+                    raise
+                wait=int(retry) if retry.isdigit() else 2
+            except OSError as exc:
+                last_error=exc
+                wait=1
+            if attempt+1 == attempts or not self.remaining or self.provider_requests[p]>=self.LIMITS.get(p,2):
+                raise last_error
+            time.sleep(2**(attempt+1) if court else wait)
     def json(self,url,source,headers=None):return json.loads(self.get(url,source,headers))
+def court_plan(core, optional, start, end, term):
+    # Only public query fields are persisted. Never store a URL from an external response.
+    def company(symbol):
+        return dict(name='courtlistener_'+symbol, query='"'+v11.COMPANIES[symbol][0]+'"')
+    plan = [company(s) for s in core]
+    plan.append(dict(name='supreme_court', query=term))
+    window = ' filedAfter:'+start.isoformat()+' filedBefore:'+(end+timedelta(days=1)).isoformat()
+    plan.append(dict(name='historical_court', query=company(core[0])['query']+window,
+                     start=start.isoformat(), end=end.isoformat()))
+    return plan + [company(s) for s in optional[:1]]
+
+
+def court_queue(plan, previous):
+    # Resume the exact searches even when the daily issuer/topic rotation changes.
+    # Give unattempted work priority over repeated timeouts. Coalesce identical searches.
+    prior = max((r for r in previous if 'court_pending' in r),
+                key=lambda r:r['collected_at'], default={})
+    pending = prior.get('court_pending', [])
+    seen = set()
+    for item in pending + plan:
+        key = v11.digest(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        yield item
+
+
+def search_court(f, token, item, now):
+    params = {'q':item['query'], 'type':'r', 'order_by':'dateFiled desc'}
+    if item['name']=='supreme_court':
+        params.update(type='o', court='scotus')
+    url = 'https://www.courtlistener.com/api/rest/v4/search/?'+urlencode(params)
+    raw = f.json(url, 'courtlistener', {'Authorization':'Token '+token})
+    if item['name']=='supreme_court':
+        return expand.opinion_rows(raw, now)
+    rr,n,bad = v11.court(raw,now)
+    if item['name']!='historical_court':
+        return rr,n,bad
+    start,end = item['start'],item['end']
+    rr = [r for r in rr if r.get('published_date') and start<=r['published_date']<=end]
+    for row in rr:
+        row['collection_mode']='historical_backfill'
+    return rr,n,bad,dict(start=start,end=end,bounded_first_page=True)
+
+
+def run_courts(f, token, plan, previous, now, run, health):
+    deferred, failed = [], []
+    completed = {h['query_id'] for r in previous if r['collected_at'][:10]==now.date().isoformat()
+                 for h in r['sources'].values() if 'query_id' in h and h['status'] in ('ok_bounded','empty_response')}
+    for item in court_queue(plan, previous):
+        key = v11.digest(item)
+        name = item['name']
+        if name in health:
+            name += '_'+key[:12]
+        if key in completed:
+            health[name] = dict(status='reused_completed_daily_query',query_id=key)
+            continue
+        if f.provider_requests.get('courtlistener',0)>=f.LIMITS['courtlistener'] or f.remaining<=0:
+            deferred.append(item)
+            health.setdefault(name,dict(status='deferred',reason='request_budget',query_id=key))
+            continue
+        run(name, lambda: search_court(f, token, item, now))
+        result = health[name]
+        result['query_id'] = key
+        if result['status']=='deferred':
+            deferred.append(item)
+        elif result['status']=='unavailable' and result.get('http_status') in (None,500,502,503,504):
+            failed.append(item)
+    f.court_pending = deferred + failed
+
+
 def collect(now,f,previous_rows=(),previous_health=()):
     rows=[];health={}
     issuers=expand.configure_registry(f,health,bool(os.environ.get('SEC_USER_AGENT')))
@@ -124,30 +206,11 @@ def collect(now,f,previous_rows=(),previous_health=()):
     if token:
         core=expand.rotating_symbols(issuers,now)
         selected=core+expand.discovery_symbols(issuers,now)
-        def court_run(name,fn):
-            if quality.completed_today(previous_health,name,now):
-                health[name]={'status':'reused_completed_daily_query'}
-            else:run(name,fn)
-        def company(s):
-            u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':'"'+v11.COMPANIES[s][0]+'"','type':'r','order_by':'dateFiled desc'})
-            court_run('courtlistener_'+s,lambda:v11.court(f.json(u,'courtlistener',{'Authorization':'Token '+token}),now))
-        # Protect Supreme Court and historical research before optional discovery/follow-up.
-        for s in core:company(s)
-        u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':term,'type':'o','court':'scotus','order_by':'dateFiled desc'})
-        court_run('supreme_court',lambda:expand.opinion_rows(f.json(u,'courtlistener',{'Authorization':'Token '+token}),now))
-        s=core[0]
-        query='"'+v11.COMPANIES[s][0]+'" filedAfter:'+start.isoformat()+' filedBefore:'+(end+timedelta(days=1)).isoformat()
-        u='https://www.courtlistener.com/api/rest/v4/search/?'+urlencode({'q':query,'type':'r','order_by':'dateFiled desc'})
-        def historic_court():
-            rr,n,bad=v11.court(f.json(u,'courtlistener',{'Authorization':'Token '+token}),now)
-            rr=[r for r in rr if r.get('published_date') and start.isoformat()<=r['published_date']<=end.isoformat()]
-            for r in rr:r['collection_mode']='historical_backfill'
-            return rr,n,bad,{'start':start.isoformat(),'end':end.isoformat(),'symbol':s,'bounded_first_page':True}
-        court_run('historical_court',historic_court)
         followup=quality.followup_symbol(previous_rows,set(core),now,previous_health)
         # Alternate optional discovery/follow-up; never spend an extra request on both.
         optional=([followup] if followup and now.date().toordinal()%2==0 else selected[len(core):] or ([followup] if followup else []))
-        for s in optional[:1]:company(s)
+        plan=court_plan(core,optional,start,end,term)
+        run_courts(f, token, plan, previous_health, now, run, health)
     else:health['courtlistener']={'status':'not_configured','reason':'COURTLISTENER_API_TOKEN required by this adapter'}
     return rows,health
 class Archive(BaseArchive):
@@ -178,7 +241,7 @@ def main():
         for k,r in old['rows'].items():allrows.setdefault(k,r)
     qdoc,qarchive,qpath=load('quality/'+month,a.remote,folder)
     previous_health=[x for x in qdoc['rows'].values() if x.get('kind')=='run_health']
-    if now.day==1:
+    if not any('court_pending' in r for r in previous_health) or now.day==1:
         last_month=(now-timedelta(days=1)).strftime('%Y-%m')
         prev,_,_=load('quality/'+last_month,a.remote,folder)
         previous_health.extend(x for x in prev['rows'].values() if x.get('kind')=='run_health')
@@ -252,6 +315,9 @@ def main():
     audit['metrics'].update(changes,new_revisions=new,cache_hits=f.cache_hits,requests=f.requests,
         provider_requests=f.provider_requests,provider_deferrals=sum(h.get('status')=='deferred' for h in health.values()))
     run_health=dict(kind='run_health',collected_at=now.isoformat(),sources=health,metrics=audit['metrics'])
+    if hasattr(f, 'court_pending'):
+        run_health['court_pending'] = f.court_pending
+        audit['metrics']['court_pending'] = len(f.court_pending)
     qdoc['rows'][v11.digest([now.isoformat(),os.environ.get('GITHUB_RUN_ID','local')])]=run_health
     qdoc['checksum']=v8.digest(qdoc['rows'])
     if qarchive:qarchive.put(qdoc)

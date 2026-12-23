@@ -1,5 +1,8 @@
 """Read-only public market observation capture. Never backdate a forecast."""
 import argparse,json,os,hashlib
+import time
+from email.utils import parsedate_to_datetime
+from urllib.error import HTTPError
 from pathlib import Path
 from datetime import datetime,timezone
 from urllib.request import urlopen,Request
@@ -11,26 +14,99 @@ from validation_v10 import Archive
 PROTOCOL={'version':1,'freeze':'2026-12-17','instrument':'SPY','rule':'close_above_previous_200_close_mean',
           'exposure':.8,'round_trip_cost':.003,'forecast':'next_session_open_to_close'}
 
+RELEASE_URL = 'https://api.github.com/repos/Johnbrick123/sp500-data/releases/tags/data'
+
+
+def retry_delay(exc, attempt):
+    headers = exc.headers or {}
+    retry = headers.get('Retry-After')
+    exhausted = headers.get('X-RateLimit-Remaining') == '0'
+    if exc.code == 403 and not (retry or exhausted or 'rate limit' in str(exc.reason).lower()):
+        return None
+    if exc.code not in (403, 429, 500, 502, 503, 504):
+        return None
+    waits = []
+    try:
+        if retry:
+            waits.append(int(retry) if retry.isdigit() else parsedate_to_datetime(retry).timestamp() - time.time())
+        if exhausted and headers.get('X-RateLimit-Reset'):
+            waits.append(int(headers['X-RateLimit-Reset']) - time.time() + 1)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    fallback = 60 if exc.code in (403, 429) else 2
+    return max(1, max(waits, default=fallback * 2**attempt))
+
+
+def fetch_release():
+    req = Request(RELEASE_URL, headers={'User-Agent': 'FinancialAdvisorResearch/10',
+                                       'Accept': 'application/vnd.github+json'})
+    token = os.environ.get('GH_TOKEN')
+    if token:
+        # Keep the workflow credential off redirects and the separate asset download.
+        req.add_unredirected_header('Authorization', 'Bearer ' + token)
+    for attempt in range(3):
+        try:
+            with urlopen(req, timeout=30) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            wait = retry_delay(exc, attempt)
+            if wait is None or wait > 120 or attempt == 2:
+                raise
+        except OSError:
+            if attempt == 2:
+                raise
+            wait = 2 ** (attempt + 1)
+        print(f'Retrying release metadata in {wait:.1f} seconds', flush=True)
+        time.sleep(wait)
+
+
+def report_status(output, status, message):
+    v8.atomic_json(output.with_name('refresh-status.json'), status)
+    print(message, flush=True)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf8') as summary:
+            print(message, file=summary)
+
+
 def main():
+    p=argparse.ArgumentParser(); p.add_argument('--output',type=Path,required=True); p.add_argument('--remote',action='store_true')
+    p.add_argument('--check-only',action='store_true',help='Validate the latest completed session without making a forecast')
+    a=p.parse_args()
+    status = {'status': 'unavailable', 'last_good_session': None}
+    try:
+        capture(a, status)
+    except Exception as exc:
+        last = status['last_good_session']
+        status.update(status='stale' if last else 'unavailable', error=type(exc).__name__)
+        report_status(a.output, status, f"Market refresh {status['status']}. Last verified session: {last or 'none verified'}. No forecast added.")
+        raise
+    report_status(a.output, status, f"Market refresh {status['status']} for {status.get('session', 'pre-launch')}.")
+
+
+def capture(a, status):
     import pandas as pd
     import pandas_market_calendars as mcal
-    p=argparse.ArgumentParser(); p.add_argument('--output',type=Path,required=True); p.add_argument('--remote',action='store_true')
-    a=p.parse_args(); now=datetime.now(timezone.utc)
+    now=datetime.now(timezone.utc)
     schedule=mcal.get_calendar('NYSE').schedule(start_date=now.date()-pd.Timedelta(days=14),end_date=now.date()+pd.Timedelta(days=10))
     complete=schedule[schedule.market_close<now]
     if complete.empty: raise ValueError('No completed session')
     day=complete.index[-1].date().isoformat()
+    status['session'] = day
     if day<=PROTOCOL['freeze']:
+        status['status'] = 'not_started'
         print('Forward window has not started'); return
     nextday=next(d.date().isoformat() for d in schedule.index if d.date().isoformat()>day)
     identity={'protocol':PROTOCOL,'record_type':'first_seen_market_observations'}
-    archive=Archive(identity) if a.remote else None
+    archive=Archive(identity) if a.remote and not a.check_only else None
     old,_=archive.read() if archive else (json.loads(a.output.read_text()) if a.output.exists() else None,None)
-    rows=dict(v9.checked(old)['rows']) if old else {}
-    if day in rows:
-        print('Already observed',day); return
-    with urlopen(Request('https://api.github.com/repos/Johnbrick123/sp500-data/releases/tags/data',headers={'User-Agent':'FinancialAdvisorResearch/10','Accept':'application/vnd.github+json'}),timeout=30) as resp:
-        release=json.load(resp)
+    if old and v9.checked(old)['identity'] != identity:
+        raise ValueError('Unexpected observation archive')
+    rows=dict(old['rows']) if old else {}
+    status['last_good_session'] = max(rows, default=None)
+    if day in rows and not a.check_only:
+        status['status'] = 'already_observed'
+        return
+    release = fetch_release()
     asset=next(x for x in release['assets'] if x['name']=='prices.parquet')
     sha=asset.get('digest','')
     if not sha.startswith('sha256:') or len(sha)!=71: raise ValueError('Missing release digest')
@@ -59,6 +135,10 @@ def main():
     spy=df[df.ticker=='SPY'].sort_values('date').tail(201)
     if len(spy)!=201 or not all(v10.valid(float(x)) for x in spy.adj_close): raise ValueError('Insufficient trend history')
     exposure=PROTOCOL['exposure'] if float(spy.adj_close.iloc[-1])>float(spy.adj_close.iloc[:-1].mean()) else 0.
+    if a.check_only:
+        status['status'] = 'verified_read_only'
+        print(f'Verified {len(bars)} symbols and 201 SPY sessions. No forecast written.')
+        return
     captured=datetime.now(timezone.utc)
     nextopen=schedule.loc[nextday,'market_open'].to_pydatetime()
     if captured>=nextopen: raise ValueError('Capture too late for prospective forecast')
@@ -74,6 +154,7 @@ def main():
     doc={'version':v8.VERSION,'identity':identity,'rows':rows,'checksum':v8.digest(rows)}
     if archive: archive.put(doc)
     v8.atomic_json(a.output,doc)
+    status.update(status='captured', last_good_session=day)
     observed=sum('observed_prior_forecast' in x for x in rows.values())
     print('Prospective matched observations',observed,'of 252; promotion disabled',flush=True)
 if __name__=='__main__': main()
