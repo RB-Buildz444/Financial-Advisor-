@@ -30,6 +30,8 @@ jobs:
       - name: Capture fresh public observation
         env:
           GH_TOKEN: ${{ github.token }}
+          V11_ALPACA_API_KEY: ${{ secrets.V11_ALPACA_API_KEY }}
+          V11_ALPACA_API_SECRET: ${{ secrets.V11_ALPACA_API_SECRET }}
         run: |
           mode=--remote
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then mode=--check-only; fi

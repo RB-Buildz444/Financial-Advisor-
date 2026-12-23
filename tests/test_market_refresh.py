@@ -114,3 +114,38 @@ class MarketCapture(unittest.TestCase):
             self.invoke()
         self.assertEqual(prior.read_bytes(), b'previous')
         self.assertFalse(self.out.exists())
+
+    def enable_backup(self):
+        self.enterContext(patch.dict(os.environ,{'V11_ALPACA_API_KEY':'fixture','V11_ALPACA_API_SECRET':'fixture'}))
+        self.fetch.side_effect = market.IncompleteRelease('late')
+        rows = [dict(date='2026-12-22',c=99.,o=97.) for _ in range(200)]
+        rows.append(dict(date='2026-12-22',c=100.,o=98.))
+        history = {s:rows for s in market.data.SYMBOLS}
+        return self.enterContext(patch.object(market.v11_expand,'prospective_prices',return_value=(history,'validated_calendar_iex')))
+
+    def test_derived_backup_is_separate_and_idempotent(self):
+        backup = self.enable_backup()
+        self.invoke()
+        self.assertFalse(self.out.exists())
+        out = self.out.with_name('observations-alpaca-iex.json')
+        saved = json.loads(out.read_text())['rows']['2026-12-22']
+        self.assertEqual(saved['source'],'alpaca_iex')
+        self.assertNotIn('bars',saved)
+        self.assertEqual(saved['exposure'],.8)
+        self.invoke()
+        backup.assert_called_once()
+        self.assertEqual(self.fetch.call_count,1)
+
+    def test_wrong_day_backup_fails_closed(self):
+        self.enable_backup()
+        self.clock.now.return_value = datetime(2026,12,24,4,tzinfo=timezone.utc)
+        with self.assertRaisesRegex(ValueError,'session mismatch'):
+            self.invoke()
+        self.assertEqual(json.loads(self.status.read_text())['status'],'unavailable')
+
+    def test_corruption_does_not_switch_sources(self):
+        backup = self.enable_backup()
+        self.fetch.side_effect = ValueError('checksum failure')
+        with self.assertRaisesRegex(ValueError,'checksum failure'):
+            self.invoke()
+        backup.assert_not_called()
