@@ -53,12 +53,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           V11_ALPACA_API_KEY: ${{ secrets.V11_ALPACA_API_KEY }}
           V11_ALPACA_API_SECRET: ${{ secrets.V11_ALPACA_API_SECRET }}
-          COURTLISTENER_API_TOKEN: ${{ secrets.COURTLISTENER_API_TOKEN }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
           args=()
           if test -f /tmp/market-prices.parquet; then args+=(--pinned-history /tmp/market-prices.parquet); fi
-          python -u -m collect_v11 --output "$RUNNER_TEMP/v11/report.json" --remote --relationships research/v11-relationships.json "${args[@]}"
+          python -u -m collect_v11 --output "$RUNNER_TEMP/v11/report.json" --remote --cached-courts --relationships research/v11-relationships.json "${args[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -32,6 +32,11 @@ def source_health(snapshot, now):
                 status = "invalid_timestamp"
         rows[key] = {"status": status, "age_seconds": age}
     intel = snapshot.get("market_intelligence", {})
+    if "court_review" in snapshot:
+        review = snapshot["court_review"]
+        rows["courtlistener"] = {"status": "stale" if review["stale"] else
+                                 "partial" if review["pending_extras"] else "ok",
+                                 "checked_at": review["last_cycle"]}
     rows["market_intelligence"] = {"status": intel.get("status", "not_collected")}
     for key in ("directory_status", "followup_status"):
         rows[key] = {"status": snapshot.get("v4", {}).get(key, "not_collected")}

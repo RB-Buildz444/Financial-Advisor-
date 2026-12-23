@@ -40,6 +40,17 @@ def render(state,context=None):
                            'Unavailable' if x['mean_excess_sector'] is None else
                            f"{x['sector_proxy']} {x['mean_excess_sector']:+.2%}") for x in signals['historical'] + signals['observed_studies']])
         section += '<p>Historical associations only. Event matches can be uncertain. No automatic promotion.</p>'
+    courts = (context or {}).get('court_review')
+    if courts:
+        section += '<h2>CourtListener coverage</h2><p>Checked as of '+esc(courts['as_of'])+'</p>'
+        if courts['stale']:
+            section += '<p><strong>Stale or missing searches · '+esc(', '.join(courts['stale']))+'</strong>. Cached cases may omit new filings.</p>'
+        section += table(['Issuer','Priority','Coverage','Last successful check (UTC)','Latest attempt'],
+                         [(x['symbol'], x['priority'], x['status'], x['last_success'] or 'None', x['check'])
+                          for x in courts['companies']])
+        section += '<p>Pending supplemental searches · '+esc(courts['pending_extras'])+'. Matches are unverified. ETF holdings are outside issuer coverage.</p>'
+        section += table(['Priority','Issuer','Observed','Case or document','Source'],
+                         [(x['priority'], x['symbol'], x['seen'], x['title'], x['url']) for x in courts['matches']])
     tiers_for_review = [('100', state)] + list(state.get('capital_tiers', {}).get('accounts', {}).items())
     challenges = table(['Account', 'Forecast', 'Counterargument', '10% market shock', '20-day volatility (annualized)'],
                        [(key, r['prediction'], r['counterargument'], f"{r['uniform_10pct_shock']:.1%}",

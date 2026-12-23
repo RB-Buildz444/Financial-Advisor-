@@ -186,6 +186,11 @@ def execute(args):
             ledger=v12.read(args.output)
             if ledger is not None:
                 result['v12']=v12.summary(ledger)
+        if result is not None:
+            from . import court_review
+            result['court_review'] = court_review.review(
+                getattr(args, 'legal_archive', None), datetime.now(timezone.utc), state,
+                os.environ.get('ADVISOR_WATCHLIST', ''))
         stage='final_reports'
         operational=v5.health(args.output,mode,stage,'running',snapshot=result)
         if state is not None:

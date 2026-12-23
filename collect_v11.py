@@ -184,7 +184,7 @@ def run_courts(f, token, plan, previous, now, run, health):
     f.court_pending = deferred + failed
 
 
-def collect(now,f,previous_rows=(),previous_health=()):
+def collect(now,f,previous_rows=(),previous_health=(),cached_courts=None):
     rows=[];health={}
     issuers=expand.configure_registry(f,health,bool(os.environ.get('SEC_USER_AGENT')))
     matches=getattr(v11.matches,'index',None)
@@ -224,7 +224,9 @@ def collect(now,f,previous_rows=(),previous_health=()):
         health['historical_federal_register']={'status':'reused_completed_daily_window','start':start.isoformat(),'end':end.isoformat(),'topic':term}
     else:run('historical_federal_register',historical)
     token=os.environ.get('COURTLISTENER_API_TOKEN')
-    if token:
+    if cached_courts is not None:
+        health['courtlistener']=cached_courts
+    elif token:
         core=expand.rotating_symbols(issuers,now)
         selected=core+expand.discovery_symbols(issuers,now)
         followup=quality.followup_symbol(previous_rows,set(core),now,previous_health)
@@ -246,10 +248,27 @@ def load(key,remote,folder):
     v9.checked(doc)
     if doc['identity']!=identity(key):raise ValueError('Wrong archive identity')
     return doc,archive,path
+def cached_health(now, remote, folder):
+    from advisor import court_status
+    try:
+        for month in court_status.months(now):
+            doc, _, _ = load('court-health/'+month, remote, folder)
+            run = court_status.latest(doc, month)
+            if run:
+                coverage = court_status.coverage(run, now)
+                stale = [s for s in expand.BASE if coverage.get(s,{}).get('status') != 'current']
+                return dict(status='partial' if stale or run['queue'] else 'ok_bounded',
+                            checked_at=run['collected_at'], stale=stale, pending_extras=len(run['queue']))
+    except (ValueError, OSError, TypeError, KeyError, AttributeError):
+        pass
+    return dict(status='unavailable', stale=sorted(expand.BASE))
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--output',type=Path,required=True);p.add_argument('--remote',action='store_true')
     p.add_argument('--context',type=Path);p.add_argument('--relationships',type=Path);p.add_argument('--history',type=Path);p.add_argument('--pinned-history',type=Path)
+    p.add_argument('--cached-courts',action='store_true',help='Use the independent court worker archive only')
     a=p.parse_args()
     if a.remote and os.environ.get('GITHUB_REPOSITORY')!='RB-Buildz444/Financial-Advisor-':raise ValueError('Public repository only')
     now=datetime.now(timezone.utc);month=now.strftime('%Y-%m');folder=a.output.parent
@@ -267,7 +286,8 @@ def main():
         prev,_,_=load('quality/'+last_month,a.remote,folder)
         previous_health.extend(x for x in prev['rows'].values() if x.get('kind')=='run_health')
     prior_ids={r['id'] for r in allrows.values()}
-    f=Fetch(now=now,previous_health=previous_health);fresh,health=collect(now,f,list(allrows.values()),previous_health);new=0
+    court_cache = cached_health(now,a.remote,folder) if a.cached_courts else None
+    f=Fetch(now=now,previous_health=previous_health);fresh,health=collect(now,f,list(allrows.values()),previous_health,court_cache);new=0
     changes=quality.classify_changes(list(allrows.values()),fresh)
     fresh_ids={r['id'] for r in fresh}
     for row in fresh:

@@ -42,7 +42,7 @@ jobs:
       - name: Read public legal data only
         id: legal
         continue-on-error: true
-        if: inputs.mode == 'daily' || github.event.schedule == '15 2 * * 2-6'
+        if: inputs.mode != 'preflight'
         uses: actions/checkout@v5
         with:
           repository: RB-Buildz444/Financial-Advisor-
@@ -72,11 +72,14 @@ jobs:
           EVENT_SCHEDULE: ${{ github.event.schedule }}
           MODE: ${{ inputs.mode }}
           LEGAL_STATUS: ${{ steps.legal.outcome }}
+          ADVISOR_WATCHLIST: ${{ vars.ADVISOR_WATCHLIST }}
         run: |
           if [[ "$MODE" == preflight ]]; then
             python -m advisor.run --check-sources
           elif [[ "$MODE" == research || "$EVENT_SCHEDULE" == '15 15,17,19,21 * * 1-5' ]]; then
-            python -m advisor.run --output ../private-state/output --research-only
+            args=()
+            if [[ "$LEGAL_STATUS" == success ]]; then args+=(--legal-archive ../public-events/research-v11); fi
+            python -m advisor.run --output ../private-state/output --research-only "${args[@]}"
           else
             args=()
             if [[ "$LEGAL_STATUS" == success ]]; then
