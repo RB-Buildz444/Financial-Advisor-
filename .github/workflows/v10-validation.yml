@@ -2,7 +2,7 @@ name: V10 point-in-time public research
 on:
   push:
     branches: [main]
-    paths: ['advisor/v10.py','validation_v10.py','audit_v10.py','tests/test_v10.py','tests/test_financial_accuracy.py','advisor/financial_accuracy.py','advisor/market_integrity.py','tests/test_market_integrity.py','.github/workflows/v10-validation.yml']
+    paths: ['advisor/v10.py','advisor/v10_bundle.py','research/v10-market.json','tests/test_v10_bundle.py','validation_v10.py','audit_v10.py','tests/test_v10.py','tests/test_financial_accuracy.py','advisor/financial_accuracy.py','advisor/market_integrity.py','tests/test_market_integrity.py','.github/workflows/v10-validation.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -26,7 +26,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s tests -p 'test_v10.py' -v && python -m unittest discover -s tests -p 'test_financial_accuracy.py' -v && python -m unittest discover -s tests -p 'test_market_integrity.py' -v
+      - run: python -m pip install pandas pyarrow pandas-market-calendars
+      - run: python -m unittest discover -s tests -p 'test_v10*.py' -v && python -m unittest discover -s tests -p 'test_financial_accuracy.py' -v && python -m unittest discover -s tests -p 'test_market_integrity.py' -v
   replay:
     needs: [smoke, audit]
     if: github.event.repository.private == false
@@ -44,22 +45,15 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pandas pyarrow pandas-market-calendars
-      - uses: actions/cache@v4
+      - name: Restore only this manifest's market snapshot
+        uses: actions/cache/restore@v4
         with:
-          path: /tmp/market-prices.parquet
-          key: v8-prices-0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba
-      - name: Obtain and verify pinned market history
+          path: ${{ runner.temp }}/v10
+          key: v10-market-${{ hashFiles('research/v10-market.json') }}
+      - name: Verify the snapshot before adding optional interest rates
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/v10"
-          base=https://github.com/Johnbrick123/sp500-data/releases/download/data
-          if ! test -f /tmp/market-prices.parquet; then
-            curl -fsSL --retry 3 --max-time 180 "$base/prices.parquet" -o /tmp/market-prices.parquet
-          fi
-          ln -s /tmp/market-prices.parquet "$RUNNER_TEMP/v10/prices.parquet"
-          for asset in membership_intervals.parquet recycled_tickers.csv no_trade_days.csv exit_gaps.csv; do
-            curl -fsSL --retry 2 --max-time 60 "$base/$asset" -o "$RUNNER_TEMP/v10/$asset"
-          done
+          python -m advisor.v10_bundle "$RUNNER_TEMP/v10"
           if curl -fsSL --retry 1 --max-time 25 'https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO&cosd=2005-01-01&coed=2025-12-31' -o "$RUNNER_TEMP/v10/rates.csv"; then
             echo 'Treasury rate series downloaded; observation dates are lagged in replay.'
           else
@@ -82,7 +76,7 @@ jobs:
         with:
           name: v10-research
           path: |
-            ${{ runner.temp }}/v10/checkpoint-v10.2.json
+            ${{ runner.temp }}/v10/checkpoint-v10.3.json
             ${{ runner.temp }}/v10/report.json
           if-no-files-found: warn
           overwrite: true
@@ -102,15 +96,21 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pandas pyarrow pandas-market-calendars yfinance
-      - uses: actions/cache@v4
+      - name: Restore only this manifest's market snapshot
+        id: snapshot
+        uses: actions/cache/restore@v4
         with:
-          path: /tmp/market-prices.parquet
-          key: v8-prices-0e01cd5b16af4eb5cd3a86b9981440e0c347a1493eeded0f2951b0b288ef84ba
-      - run: |
-          if ! test -f /tmp/market-prices.parquet; then
-            curl -fsSL --retry 2 --max-time 180 https://github.com/Johnbrick123/sp500-data/releases/download/data/prices.parquet -o /tmp/market-prices.parquet
-          fi
-          timeout 9m python -u -m audit_v10 --prices /tmp/market-prices.parquet --output "$RUNNER_TEMP/audit.json"
+          path: ${{ runner.temp }}/v10
+          key: v10-market-${{ hashFiles('research/v10-market.json') }}
+      - name: Verify all five files together or stage a fresh pinned download
+        run: python -m advisor.v10_bundle "$RUNNER_TEMP/v10" --check-upstream
+      - name: Cache only the verified five-file snapshot
+        if: steps.snapshot.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/v10
+          key: v10-market-${{ hashFiles('research/v10-market.json') }}
+      - run: timeout 9m python -u -m audit_v10 --prices "$RUNNER_TEMP/v10/prices.parquet" --output "$RUNNER_TEMP/audit.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

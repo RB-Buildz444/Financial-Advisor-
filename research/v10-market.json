@@ -1,0 +1,11 @@
+{
+  "source": "https://github.com/Johnbrick123/sp500-data/releases/tag/data",
+  "version": "2026-12-24",
+  "files": {
+    "prices.parquet": "f0a4a3f656cd9b2e22b5b9ef2eb1b83dc1181ca9767ec7fa01fba3563b0f2a4e",
+    "membership_intervals.parquet": "a68fc79922980db6545d2d23e2e2ad8ac90c0a03072efeeb3dcbe1f73349998b",
+    "recycled_tickers.csv": "58cf35bc54c5c7d93c5ea60039965bc4293cf8fdfb29bedef0b8aac369c16375",
+    "no_trade_days.csv": "b02752ed51a1fa7b19b0f90771e28cc87a9e546da1e87d8fd559d669da383821",
+    "exit_gaps.csv": "7fd978df63316793d0b9c7497ba13aa48789f71c02b2db919e884fb0f215364a"
+  }
+}

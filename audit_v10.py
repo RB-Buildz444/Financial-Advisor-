@@ -3,10 +3,31 @@ import argparse,json,time,tempfile,csv,io,math
 from urllib.request import Request,urlopen
 from urllib.parse import urlencode
 from advisor import market_integrity as mi
-from validation_v8 import file_hash
 from pathlib import Path
-from advisor import v10,v8,v9
-from validation_v8 import load_market
+from advisor import data, v8, v10_bundle
+
+
+def audit_prices(path):
+    """The fixed-20 audit uses V10's reviewed data, independent of V8's old pin."""
+    import pandas as pd
+    import pandas_market_calendars as mcal
+    if path.name != 'prices.parquet':
+        raise ValueError('Expected prices.parquet in a V10 snapshot')
+    snapshot = v10_bundle.verify(path.parent)
+    frame = pd.read_parquet(path, columns=['date','ticker','adj_close','source'],
+                            filters=[('ticker', 'in', list(data.SYMBOLS))])
+    frame = frame.loc[~frame.source.astype(str).str.contains('carried', case=False, na=False)].copy()
+    days = mcal.get_calendar('NYSE').schedule(start_date='2005-01-03', end_date='2025-12-31').index
+    frame['date'] = pd.to_datetime(frame.date).dt.tz_localize(None).dt.normalize()
+    closes = frame.pivot(index='date', columns='ticker', values='adj_close')
+    closes = closes.reindex(index=days, columns=data.SYMBOLS)
+    first = {}
+    for ticker, column in closes.items():
+        if any(not math.isfinite(price) or price <= 0 for price in column):
+            raise ValueError('Missing or invalid fixed-20 audit close: ' + ticker)
+        first[ticker] = [{'date': day.date().isoformat(), 'c': float(price)}
+                         for day, price in column.items()]
+    return first, snapshot
 
 def yahoo(first):
     import yfinance as yf
@@ -55,7 +76,7 @@ def stooq(first):
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--prices',type=Path,required=True)
     p.add_argument('--second-source',type=Path); p.add_argument('--output',type=Path,required=True)
-    a=p.parse_args(); first=load_market(a.prices,'fixed_20')
+    a=p.parse_args(); first,snapshot=audit_prices(a.prices)
     providers={}; errors={}
     try: providers['Yahoo_adjusted'],errors['Yahoo_adjusted']=yahoo(first)
     except Exception as exc: providers['Yahoo_adjusted']={}; errors['Yahoo_adjusted']=type(exc).__name__
@@ -63,7 +84,7 @@ def main():
     if a.second_source:
         providers['supplied_independent_candidate']=json.loads(a.second_source.read_text())
     report={'providers':{k:mi.adjacent_comparison(first,v) for k,v in providers.items()},
-        'primary_sha256':file_hash(a.prices),'scope':'fixed_20_only',
+        'primary_sha256':snapshot['files']['prices.parquet'],'snapshot':snapshot,'scope':'fixed_20_only',
         'independent_upstream_proven':False,'corporate_actions_independently_verified':False,'promotion_authorized':False}
     report['coverage']={k:len(v) for k,v in providers.items()}
     report['missing_symbols']={k:sorted(set(first)-set(v)) for k,v in providers.items()}

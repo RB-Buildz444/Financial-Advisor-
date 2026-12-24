@@ -33,7 +33,7 @@ The separate runner reads only data from the public v10-research branch's resear
 
 Keep output/v12_research.json and output/v12_started.json together. A missing ledger after initialization, incompatible feed, damaged checksum or checkpoint outside available history requires restoring valid private state. The existing private preflight still tests data providers. Unit tests use synthetic prices and mocked requests. A passing suite does not verify live authentication.
 
-Earlier research releases are documented in [V7](V7.md), [V8](V8.md), [V9](V9.md), [V10](V10.md), [V10.1](V10.1.md), [V10.2](V10.2.md), [V11](V11.md) and [V11.1–7](V11.1-7.md). V11.9.1 adds source budgets, cooldowns, case timelines and durable descriptive studies. The original V10 validation restrictions remain in place.
+Earlier research releases are documented in [V7](V7.md), [V8](V8.md), [V9](V9.md), [V10](V10.md), [V10.1](V10.1.md), [V10.2](V10.2.md), [V10.3](V10.3.md), [V11](V11.md) and [V11.1–7](V11.1-7.md). V11.9.1 adds source budgets, cooldowns, case timelines and durable descriptive studies. The original V10 validation restrictions remain in place.
 
 ## Earlier releases
 
