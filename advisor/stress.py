@@ -28,7 +28,7 @@ def evaluate(history, start, stop):
                            for k,row in result['combined'].items()}
     bars = history[e.BENCHMARK]
     result.update(first=bars[start]['date'], last=bars[stop-1]['date'],
-                  through=bars[stop+RECOVERY-1]['date'], sessions=stop-start)
+                  through=bars[stop+RECOVERY-1]['date'], sessions=int(stop-start))
     return result
 
 

@@ -1,6 +1,6 @@
 """Standalone private HTML report without external resources."""
 from html import escape
-from . import engine as e, capital, monitor, stress
+from . import engine as e, capital, monitor, stress as crisis_tests
 
 def render(state,context=None):
     a=state['account']; value=e.equity(a)
@@ -58,7 +58,7 @@ def render(state,context=None):
                         if (r := (item.get('pending') or {}).get('review'))])
     replay = (context or {}).get('stress', {})
     stress_html = ('<h2>Crash and recovery diagnostics</h2>' +
-                   ''.join('<p>'+esc(line)+'</p>' for line in stress.summary(replay))) if replay else ''
+                   ''.join('<p>'+esc(line)+'</p>' for line in crisis_tests.summary(replay))) if replay else ''
     ops=(context or {}).get('operations',{})
     healthrows=table(['Source','Status','Age (seconds)','Details'],[(k,v.get('status'),v.get('age_seconds'),
         ', '.join(f'{label.replace("_"," ")} {value}' for label,value in v.items()

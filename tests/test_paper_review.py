@@ -116,7 +116,11 @@ class ReviewTests(unittest.TestCase):
         days = pd.bdate_range(start='2020-01-01',periods=350)
         frame = pd.DataFrame(100., index=days, columns=pd.MultiIndex.from_product([['Open','Close'],stress.data.SYMBOLS]))
         bounds = days[130],days[170]
-        self.assertEqual(stress.replay(frame,days,*bounds)['sessions'],41)
+        result = stress.replay(frame,days,*bounds)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'stress.json'
+            context.atomic_json(path,result)
+            self.assertEqual(json.loads(path.read_text())['sessions'],41)
         with self.assertRaises(ValueError):
             stress.replay(frame.drop(days[160]),days,*bounds)
 
@@ -124,17 +128,25 @@ class ReviewTests(unittest.TestCase):
 class CoverageTests(unittest.TestCase):
     def test_csv_filter_revisions_and_missing(self):
         feed = 'observation_date,DGS10\n2026-12-30,4.3\n2026-12-31,.\n2027-01-01,9\n'
-        with patch.object(public_economy,'read',side_effect=[feed,'error']),patch.dict(os.environ,{},clear=True):
+        with patch.object(public_economy,'read',side_effect=[feed,'error','invalid']),patch.dict(os.environ,{},clear=True):
             result = public_economy.latest(NOW, ['DGS10','UNRATE'])
         self.assertIsNone(result['vintage'])
         self.assertEqual(result['status'],'partial')
         self.assertEqual(result['series']['DGS10']['observations'],[dict(date='2026-12-30',value=4.3)])
 
+    def test_official_fallback_and_date_filter(self):
+        rows = [dict(type='EFFR',effectiveDate=d,percentRate=4) for d in ('2026-12-31','2027-01-01')]
+        with patch.object(public_economy,'read',side_effect=[TimeoutError(),json.dumps(dict(refRates=rows))]):
+            result = public_economy.latest(NOW,['DFF'])
+        self.assertEqual(result['status'],'ok')
+        self.assertEqual(len(result['series']['DFF']['observations']),1)
+        self.assertIn('New York Fed',result['source'])
+
     def test_no_key_calendar_filters_and_unfolds(self):
         def event(name,day='20270108'):
             return 'BEGIN:VEVENT\nSUMMARY:'+name+'\nDTSTART;VALUE=DATE-TIME:'+day+'T133000Z\nEND:VEVENT\n'
         bls = event('The Employment Situation') + event('Consumer Price Index') + event('Consumer Price Index','20260305')
-        bea = event('Gross Domestic\r\n  Product, Q4')
+        bea = event('GDP (Advance Estimate)') + event('Gross Domestic\r\n  Product, Q4')
         with patch.object(public_economy,'read',side_effect=[bls,bea]),patch.dict(os.environ,{},clear=True):
             result = institutional.economic_calendar(NOW)
         self.assertEqual(result['status'],'ok')

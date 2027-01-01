@@ -213,6 +213,10 @@ def execute(args):
             diagnostics = json.loads(path.read_text())
             if result is not None:
                 result['stress'] = diagnostics
+        elif not args.research_only and not args.no_context:
+            diagnostics = {'status':'unavailable', 'windows':{}}
+            if result is not None:
+                result['stress'] = diagnostics
         stage='final_reports'
         operational=v5.health(args.output,mode,stage,'running',snapshot=result)
         if state is not None:

@@ -1,10 +1,11 @@
 """Keyless current observations and published schedules. Never provide historical signals."""
 import csv
 import io
+import json
+from xml.etree import ElementTree as XML
 import math
 import re
 from datetime import date, datetime, timedelta
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from .data import ET
 
@@ -17,13 +18,52 @@ def read(url):
     return raw.decode('utf-8-sig')
 
 
+
+def agency(name, cutoff):
+    """Official current data if the public CSV is offline. Keep its provenance."""
+    if name in ('CPIAUCSL', 'UNRATE'):
+        code = {'CPIAUCSL':'CUSR0000SA0', 'UNRATE':'LNS14000000'}[name]
+        url = 'https://api.bls.gov/publicAPI/v2/timeseries/data/'+code
+        result = json.loads(read(url))
+        series = result['Results']['series'][0]
+        if result['status']!='REQUEST_SUCCEEDED' or series['seriesID']!=code:
+            raise ValueError('Unexpected labor series')
+        rows = [(date(int(r['year']),int(r['period'][1:]),1),float(r['value'])) for r in series['data']
+                if re.fullmatch(r'M(0[1-9]|1[0-2])', r['period']) and r['value'] not in ('-', '.')]
+        source = 'BLS '+code
+    elif name == 'DFF':
+        url = 'https://markets.newyorkfed.org/api/rates/unsecured/effr/last/20.json'
+        rows = [(date.fromisoformat(r['effectiveDate']),float(r['percentRate']))
+                for r in json.loads(read(url))['refRates'] if r['type']=='EFFR']
+        source = 'New York Fed EFFR, business days only'
+    elif name == 'DGS10':
+        year = (cutoff-timedelta(days=14)).year
+        url = ('https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml'
+               '?data=daily_treasury_yield_curve&field_tdr_date_value='+str(year))
+        raw = read(url)
+        if '<!DOCTYPE' in raw.upper() or '<!ENTITY' in raw.upper():
+            raise ValueError('Invalid Treasury response')
+        rows = []
+        for item in XML.fromstring(raw).iterfind('.//{*}properties'):
+            value = item.findtext('{*}BC_10YEAR')
+            if value:
+                rows.append((date.fromisoformat(item.findtext('{*}NEW_DATE')[:10]),float(value)))
+        source = 'US Treasury 10-year par yield'
+    else:
+        raise ValueError('Unknown macro series')
+    values = {d:v for d,v in rows if d<=cutoff and math.isfinite(v)}
+    if not values:
+        raise ValueError('Empty release')
+    return values, source, url
+
+
 def latest(now, series):
     cutoff = now.astimezone(ET).date() - timedelta(days=1)
     start = cutoff - timedelta(days=400)
     result = {}
     for name in series:
-        url = 'https://fred.stlouisfed.org/graph/fredgraph.csv?' + urlencode(
-            dict(id=name, cosd=start.isoformat(), coed=cutoff.isoformat()))
+        url = 'https://fred.stlouisfed.org/graph/fredgraph.csv?id='+name
+        source = 'FRED public CSV'
         try:
             rows = csv.DictReader(io.StringIO(read(url)))
             values = {}
@@ -36,15 +76,21 @@ def latest(now, series):
                     if not math.isfinite(value) or day in values:
                         raise ValueError('Invalid observation')
                     values[day] = value
-            observations = [dict(date=d.isoformat(), value=values[d]) for d in sorted(values, reverse=True)[:8]]
-            days = 10 if name in ('DFF','DGS10') else 75
-            fresh = bool(values) and (cutoff-max(values)).days <= days
-            result[name] = dict(status='ok' if fresh else 'stale', observations=observations, source_url=url)
+            if not values:
+                raise ValueError('No observations')
         except (OSError, ValueError, KeyError, TypeError, csv.Error):
-            result[name] = dict(status='unavailable', observations=[])
+            try:
+                values, source, url = agency(name, cutoff)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, XML.ParseError) as exc:
+                result[name] = dict(status='unavailable', observations=[], reason=type(exc).__name__)
+                continue
+        observations = [dict(date=d.isoformat(), value=values[d]) for d in sorted(values, reverse=True)[:8]]
+        days = 10 if name in ('DFF','DGS10') else 75
+        fresh = (cutoff-max(values)).days <= days
+        result[name] = dict(status='ok' if fresh else 'stale', observations=observations, source=source, source_url=url)
     good = sum(r['status']=='ok' for r in result.values())
     return dict(status='ok' if good == len(series) else 'partial' if good else 'unavailable',
-                series=result, source='FRED public CSV', vintage=None, as_of=cutoff.isoformat(),
+                series=result, source=', '.join(sorted({r['source'] for r in result.values() if 'source' in r})) or 'unavailable', vintage=None, as_of=cutoff.isoformat(),
                 note='Current revisions only. Excluded from historical decisions.')
 
 
@@ -71,6 +117,8 @@ def calendar(now):
                 if fields.get('STATUS') == 'CANCELLED':
                     continue
                 name = fields.get('SUMMARY', '').removeprefix('The ')
+                if name.startswith('GDP ('):
+                    name = 'Gross Domestic Product'
                 raw = fields.get('DTSTART', '')
                 if not re.fullmatch(r'\d{8}(?:T\d{6}Z?)?', raw):
                     continue
