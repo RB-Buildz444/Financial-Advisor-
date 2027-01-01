@@ -31,12 +31,23 @@ def source_health(snapshot, now):
             except (ValueError, KeyError, TypeError):
                 status = "invalid_timestamp"
         rows[key] = {"status": status, "age_seconds": age}
+    for key in ('public_filings', 'institutional_holdings', 'economic_calendar'):
+        src = snapshot.get(key, {})
+        details = src.get('data', {})
+        rows[key] = dict(status=src.get('status','not_collected'),
+                         failures=len(details.get('failed_symbols', details.get('failures', details.get('failed',[])))))
+    filings = snapshot.get('public_filings', {}).get('data', {})
+    rows['public_filings']['deferred'] = filings.get('deferred_xml',0)
+    rows['public_filings']['unavailable'] = sum(
+        f.get('detail_status')=='unavailable' for f in filings.get('filings',[]))
+    rows['macro']['source'] = snapshot.get('macro',{}).get('data',{}).get('source')
     intel = snapshot.get("market_intelligence", {})
     if "court_review" in snapshot:
         review = snapshot["court_review"]
         rows["courtlistener"] = {"status": "stale" if review["stale"] else
                                  "partial" if review["pending_extras"] else "ok",
-                                 "checked_at": review["last_cycle"]}
+                                 "checked_at": review["last_cycle"], "stale_issuers":len(review["stale"]),
+                                 "pending_extras":review["pending_extras"]}
     rows["market_intelligence"] = {"status": intel.get("status", "not_collected")}
     for key in ("directory_status", "followup_status"):
         rows[key] = {"status": snapshot.get("v4", {}).get(key, "not_collected")}

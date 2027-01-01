@@ -3,7 +3,7 @@ The original primary ledger and all shadow accounts are left intact.
 """
 from statistics import mean, stdev
 from math import sqrt
-from . import engine as e, v3, v12
+from . import engine as e, v3, v12, monitor
 
 # Maximum diversified holdings; these are explicit experimental assumptions.
 TIERS = {500: 3, 1000: 4, 5000: 5}
@@ -91,7 +91,7 @@ def choose(item, state, history, legacy):
     if ranked:
         _, name, target = max(ranked, key=lambda row: (row[0], row[1]))
         return name, target, 'shared forward gate; tier-specific sizing and turnover score'
-    return legacy['strategy'], fit(legacy['target'], item), 'validated V2 fallback; no approved V3 challenger'
+    return legacy['strategy'], fit(legacy['target'], item), monitor.reason(legacy) + '. No approved V3 challenger'
 
 def signal(state, history, i, legacy):
     d = history[e.BENCHMARK][i]['date']
@@ -166,5 +166,5 @@ def report_lines(state):
                 for f in event['fills']:
                     rows.append(f'  - {f["side"]} {f["symbol"]}: ${f["notional"]:.4f}, cost ${f["cost"]:.4f}.')
             else:
-                rows.append(f'- {event["date"]}: {event["strategy"]}; {event["reason"]}.')
+                rows.append(f'- {event["date"]}: {event["strategy"]}; {monitor.reason(event)}.')
     return rows

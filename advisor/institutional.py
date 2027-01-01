@@ -38,10 +38,10 @@ def parse_holdings(root):
         r['shares']+=shares; r['reported_value_usd']+=value
     return list(rows.values())
 
-def collect(now):
+def collect(now, known=None):
     agent=os.environ.get('SEC_USER_AGENT')
     if not agent: return {'status':'not_configured','reports':[]}
-    reports=[]; failures=[]
+    reports=[]; failures=[]; known = known or {}
     for cik,name in MANAGERS.items():
         try:
             raw=context.external('data.sec.gov',f'/submissions/CIK{int(cik):010d}.json',agent=agent)
@@ -66,6 +66,11 @@ def collect(now):
                     if len(selected)>=2: break
             for period,accepted,acc,primary in sorted(selected,reverse=True)[:2]:
                 if not re.fullmatch(r'\d{10}-\d{2}-\d{6}',acc): continue
+                saved = known.get(cik+':'+acc)
+                if (saved and saved['period']==period and saved.get('positions')
+                        and saved['published_at']==accepted.isoformat()):
+                    reports.append({**saved, 'amendment_present':period in amended or saved['amendment_present']})
+                    continue
                 base=f'/Archives/edgar/data/{cik}/{acc.replace("-","")}/'
                 try:
                     time.sleep(.25)
@@ -77,7 +82,11 @@ def collect(now):
                         try:
                             time.sleep(.25)
                             source='https://www.sec.gov'+base+filename
-                            positions=parse_holdings(xml(source,agent)); break
+                            # Large 13F filings can exceed the default document limit.
+                            rows = parse_holdings(xml(source, agent, 48_000_000))
+                            if rows:
+                                positions = rows
+                                break
                         except (ValueError,ET.ParseError,OSError): continue
                     if positions is None: raise ValueError('No information table')
                     reports.append({'manager_cik':cik,'manager':name,'period':period,'published_at':accepted.isoformat(),
@@ -135,7 +144,9 @@ def federal_reserve(now):
 def economic_calendar(now):
     """Published release dates are schedules, not predictions or availability guarantees."""
     key=os.environ.get('FRED_API_KEY')
-    if not key: return {'status':'not_configured','events':[]}
+    if not key:
+        from .public_economy import calendar
+        return calendar(now)
     start=now.date(); end=start+timedelta(days=45)
     events=[]; failed=[]
     for rid,label in [(10,'Consumer Price Index'),(50,'Employment Situation'),(53,'Gross Domestic Product')]:

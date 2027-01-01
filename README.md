@@ -1,5 +1,15 @@
 # Financial Advisor — V12 paper research
 
+## Daily paper review
+
+The private runner checks for a new NYSE session once per weekday after 9 p.m. Eastern. The exchange calendar and the saved checkpoint suppress duplicate settlements. Automatic operation needs an initialized private ledger, a pinned commit and ADVISOR_ENABLED. Manual preflight and research remain separate. See [private setup](deploy/SETUP.md).
+
+The report identifies cash as the fallback when no rule meets the gates. It distinguishes an empty entry signal and a drawdown halt. A separate $100 observation account follows the fixed 34/40 trend rule with the existing costs and exposure limits. It records the first target when installed, never fills a signal before it was seen and counts missed sessions. It cannot enter the selection pool or promote itself. SPY is the frictionless comparison for this account.
+
+Optional historical diagnostics use a separate adjusted daily feed and a fixed contemporary universe. Each crisis test carries the account into the next 126 sessions, including transaction costs and any risk halt. Reports require all 20 series, complete exchange dates and warmup. Results are descriptive and subject to selection bias. No replay can alter the price feed, validation gates or balances. The older V3 history line describes the shorter live price window only.
+
+Without a FRED API key, the daily report tries current public FRED CSV observations and BLS and BEA calendars. These values may reflect revisions and cannot serve as historical vintages. The authenticated FRED preflight still reports whether a key is configured. The private dashboard counts deferred filings, failed institutional checks and supplemental court searches separately.
+
 V12 adds paired signal tests to the private daily run. Research-only mode reads the last comparison without settling accounts. The four existing portfolios keep their balances, strategy selection and risk rules. Their pending decisions now include a counterargument, concentration, recent volatility, drawdown and a hypothetical 10% market drop. Each new settlement records the account return and its difference from SPY. These are account outcomes, including any previous holding's overnight move.
 
 ## What the test measures

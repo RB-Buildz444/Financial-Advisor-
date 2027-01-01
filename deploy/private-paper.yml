@@ -1,6 +1,11 @@
-# Copy to .github/workflows/paper.yml in a separate PRIVATE repository.
+# Private simulation only. Output commits never trigger this workflow.
 name: Financial Advisor private runner
 on:
+  schedule:
+    - cron: '37 2 * * 2-6'
+  push:
+    branches: [main]
+    paths: ['deploy/source.sha']
   workflow_dispatch:
     inputs:
       mode:
@@ -8,9 +13,6 @@ on:
         type: choice
         options: [preflight, daily, research]
         default: preflight
-  schedule:
-    - cron: '15 2 * * 2-6'
-    - cron: '15 15,17,19,21 * * 1-5'
 permissions:
   contents: write
 concurrency:
@@ -21,34 +23,29 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event.repository.private == true && vars.ADVISOR_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      MODE: ${{ inputs.mode || 'daily' }}
     steps:
-      - name: Verify private destination and pinned public source
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_REF: ${{ vars.ADVISOR_SOURCE_REF }}
-        run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
-          test "$GITHUB_REPOSITORY" != 'RB-Buildz444/Financial-Advisor-'
-          [[ "$SOURCE_REF" =~ ^[a-f0-9]{40}$ ]] || { echo 'Set ADVISOR_SOURCE_REF to an audited full commit SHA'; exit 1; }
       - uses: actions/checkout@v5
         with:
           path: private-state
+          ref: main
+      - name: Verify private destination and pinned public source
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_REF: ${{ github.event_name == 'workflow_dispatch' && vars.ADVISOR_SOURCE_REF || '' }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
+          test "$GITHUB_REPOSITORY" != 'RB-Buildz444/Financial-Advisor-'
+          SOURCE_REF="${MANUAL_REF:-$(cat private-state/deploy/source.sha)}"
+          [[ "$SOURCE_REF" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          echo "sha=$SOURCE_REF" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         with:
           repository: RB-Buildz444/Financial-Advisor-
-          ref: ${{ vars.ADVISOR_SOURCE_REF }}
+          ref: ${{ steps.revision.outputs.sha }}
           path: advisor-source
-          persist-credentials: false
-      - name: Read public legal data only
-        id: legal
-        continue-on-error: true
-        if: inputs.mode != 'preflight'
-        uses: actions/checkout@v5
-        with:
-          repository: RB-Buildz444/Financial-Advisor-
-          ref: v10-research
-          path: public-events
-          sparse-checkout: research-v11
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -58,10 +55,55 @@ jobs:
       - name: Install pinned source
         working-directory: advisor-source
         run: |
-          python -m pip install -r requirements.txt
-          # Synthetic tests are run on the public source before approving its SHA.
+          python -m pip install -r requirements.txt pyarrow
+      - name: Skip completed sessions and protect existing accounts
+        id: guard
+        working-directory: advisor-source
+        run: |
+          decision=yes
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            decision=$(python -m advisor.schedule ../private-state/output)
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # Refresh diagnostics on deployment only against an already settled checkpoint.
+            if [[ "$(python -m advisor.schedule ../private-state/output)" != no ]]; then
+              echo 'A new session is pending. Leave settlement for the daily job.'
+              decision=no
+            fi
+          fi
+          echo "run=$decision" >> "$GITHUB_OUTPUT"
+          if [[ "$decision" == no ]]; then echo 'No automatic portfolio update needed.' >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Test reviewed code before reading provider credentials
+        if: steps.guard.outputs.run == 'yes'
+        working-directory: advisor-source
+        run: python -m unittest discover -s tests -v
+      - name: Read public legal data only
+        id: legal
+        continue-on-error: true
+        if: steps.guard.outputs.run == 'yes' && env.MODE != 'preflight'
+        uses: actions/checkout@v5
+        with:
+          repository: RB-Buildz444/Financial-Advisor-
+          ref: v10-research
+          path: public-events
+          sparse-checkout: research-v11
+          persist-credentials: false
+      - name: Check historical stress windows separately
+        if: steps.guard.outputs.run == 'yes' && env.MODE == 'daily'
+        working-directory: advisor-source
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          target=../private-state/output/stress.json
+          if [[ -f "$target" ]]; then
+            if python -c 'import json,sys; sys.exit(json.load(open(sys.argv[1]))["status"]!="complete")' "$target"; then exit 0; fi
+            if [[ "$GITHUB_EVENT_NAME" == schedule && "$(date -u +%u)" != 2 ]]; then exit 0; fi
+          fi
+          python -m venv "$RUNNER_TEMP/diagnostic"
+          "$RUNNER_TEMP/diagnostic/bin/python" -m pip install -q -r requirements.txt yfinance==1.9.0
+          "$RUNNER_TEMP/diagnostic/bin/python" -m advisor.stress "$target"
       - name: Update private portfolio or research
         id: advisor_run
+        if: steps.guard.outputs.run == 'yes'
         working-directory: advisor-source
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
@@ -69,14 +111,12 @@ jobs:
           ALPACA_FEED: ${{ vars.ALPACA_FEED || 'iex' }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-          EVENT_SCHEDULE: ${{ github.event.schedule }}
-          MODE: ${{ inputs.mode }}
           LEGAL_STATUS: ${{ steps.legal.outcome }}
           ADVISOR_WATCHLIST: ${{ vars.ADVISOR_WATCHLIST }}
         run: |
           if [[ "$MODE" == preflight ]]; then
             python -m advisor.run --check-sources
-          elif [[ "$MODE" == research || "$EVENT_SCHEDULE" == '15 15,17,19,21 * * 1-5' ]]; then
+          elif [[ "$MODE" == research ]]; then
             args=()
             if [[ "$LEGAL_STATUS" == success ]]; then args+=(--legal-archive ../public-events/research-v11); fi
             python -m advisor.run --output ../private-state/output --research-only "${args[@]}"
@@ -87,10 +127,11 @@ jobs:
             else
               echo "::warning::Legal archive unavailable. Legal and linked signals will abstain."
             fi
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then args+=(--same-session); fi
             python -m advisor.run --output ../private-state/output "${args[@]}"
           fi
       - name: Save only private output
-        if: success() && inputs.mode != 'preflight'
+        if: success() && steps.advisor_run.outcome == 'success' && env.MODE != 'preflight'
         working-directory: private-state
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,7 +139,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" = true
           git config user.name 'financial-advisor[bot]'
           git config user.email 'financial-advisor[bot]@users.noreply.github.com'
-          for f in output/operations.json output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/v12_research.json output/v12_started.json output/research output/cache/sec-directory.json output/cache/v4-candidate-filings.json output/cache/public-filings.json output/cache/institutional-holdings.json output/cache/government-awards.json output/cache/official-corporate-links.json output/cache/federal-reserve-publications.json; do
+          for f in output/stress.json output/operations.json output/state.json output/latest.md output/dashboard.html output/research_latest.json output/market_intelligence.json output/v4_intelligence.json output/v6_research.json output/v12_research.json output/v12_started.json output/research output/cache/sec-directory.json output/cache/v4-candidate-filings.json output/cache/public-filings.json output/cache/institutional-holdings.json output/cache/government-awards.json output/cache/official-corporate-links.json output/cache/federal-reserve-publications.json; do
             if [[ -e "$f" ]]; then git add -f -- "$f"; fi
           done
           if ! git diff --cached --quiet; then
@@ -108,7 +149,7 @@ jobs:
           if [[ -f output/latest.md ]]; then cat output/latest.md >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Preserve completed checkpoint and failure health
-        if: failure() && steps.advisor_run.outcome == 'failure' && inputs.mode != 'preflight'
+        if: failure() && steps.advisor_run.outcome == 'failure' && env.MODE != 'preflight'
         working-directory: private-state
         env:
           GH_TOKEN: ${{ github.token }}

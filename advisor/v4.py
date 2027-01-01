@@ -226,6 +226,6 @@ def preflight(now=None):
     return {'market_bars':probe(lambda: 'ok' if data.collect(now)[0] else 'no_data'),
             'news':probe(lambda: context.news(now).get('status','ok')),
             'sec':probe(lambda: directory(now).get('status','ok')),
-            'fred':probe(lambda: context.macro(now).get('status','ok')),
+            'fred':probe(lambda: context.macro(now).get('status','ok')) if os.environ.get('FRED_API_KEY') else 'not_configured',
             'government_awards':probe(lambda: market_intelligence.government_awards(now)['status']),
             'federal_reserve':probe(lambda: institutional.federal_reserve(now)['status'])}

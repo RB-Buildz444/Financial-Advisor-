@@ -1,6 +1,6 @@
 """Standalone private HTML report without external resources."""
 from html import escape
-from . import engine as e, capital
+from . import engine as e, capital, monitor, stress
 
 def render(state,context=None):
     a=state['account']; value=e.equity(a)
@@ -56,8 +56,13 @@ def render(state,context=None):
                        [(key, r['prediction'], r['counterargument'], f"{r['uniform_10pct_shock']:.1%}",
                          f"{r['annual_volatility_20']:.1%}") for key,item in tiers_for_review
                         if (r := (item.get('pending') or {}).get('review'))])
+    replay = (context or {}).get('stress', {})
+    stress_html = ('<h2>Crash and recovery diagnostics</h2>' +
+                   ''.join('<p>'+esc(line)+'</p>' for line in stress.summary(replay))) if replay else ''
     ops=(context or {}).get('operations',{})
-    healthrows=table(['Source','Status','Age (seconds)'],[(k,v.get('status'),v.get('age_seconds')) for k,v in ops.get('sources',{}).items()])
+    healthrows=table(['Source','Status','Age (seconds)','Details'],[(k,v.get('status'),v.get('age_seconds'),
+        ', '.join(f'{label.replace("_"," ")} {value}' for label,value in v.items()
+                  if label not in ('age_seconds','status') and value is not None)) for k,v in ops.get('sources',{}).items()])
     v6data=(context or {}).get('v6',{})
     v6rows=table(['Experimental policy','Start','Balance','Return','Costs','Skipped rebalances','Drawdown','Retired'],[(r['policy'],r['start'],f"{r['balance']:.2f}",f"{r['return']:.2%}",f"{r['costs']:.2f}",r['skipped_rebalances'],f"{r['drawdown']:.2%}",r['retired']) for r in v6data.get('accounts',[])])
     v6ideas=table(['Experimental policy','Starting capital','Follow-up hypothesis','Evidence'],[(r['policy'],r['start'],h['hypothesis'],h['evidence']) for r in v6data.get('accounts',[]) for h in r.get('followup_hypotheses',[])])
@@ -70,7 +75,7 @@ def render(state,context=None):
     v4follow=table(['Symbol','Follow-up status','Recent filings'],[(r['symbol'],r.get('followup',{}).get('status'),len(r.get('followup',{}).get('filings',[]))) for r in v4data.get('opportunities',[]) if r['outside_existing_universe']])
     v4learn=table(['Evidence family','Observations','Mean excess','Positive fraction'],[(r['family'],r['observations'],f"{r['mean_excess']:.2%}",f"{r['positive_fraction']:.1%}") for r in v4data.get('signal_history',[])])
     exp=table(['Policy','Balance (USD)','Sessions','Drawdown'],[(k,f'{e.equity(x["account"]):.2f}',x['sessions'],f'{x["account"]["max_drawdown"]:.2%}') for k,x in state.get('experiments',{}).items()])
-    ranks=table(['Strategy','Train','Validation','Holdout'],[(x['name'],f'{x["training"]["return"]:+.2%}',f'{x["validation"]["return"]:+.2%}',f'{x["holdout"]["return"]:+.2%}' if 'holdout' in x else 'n/a') for x in state['research'][-1]['candidates']])
+    ranks=table(['Strategy','Train','Validation','Drawdown','Score (points)','Assessment','Holdout'],[(x['name'],f'{x["training"]["return"]:+.2%}',f'{x["validation"]["return"]:+.2%}',f'{x["validation"]["drawdown"]:.2%}', f'{100*x["validation"]["score"]:+.2f}', monitor.verdict(x), f'{x["holdout"]["return"]:+.2%}' if 'holdout' in x else 'n/a') for x in state['research'][-1]['candidates']])
     trades=table(['Date','Side','Symbol','Notional (USD)','Cost (USD)'],[(x['date'],f['side'],f['symbol'],f'{f["notional"]:.4f}',f'{f["cost"]:.4f}') for x in state['events'][-60:] for f in x.get('fills',[])])
     days=table(['Session','Balance (USD)','Daily P/L (USD)','SPY (USD)'],[(x[0],f'{x[1]:.4f}',f'{x[1]-(hist[i-1][1] if i else e.START):+.4f}',f'{x[2]:.4f}') for i,x in enumerate(hist) if i>=len(hist)-30])
     sources=table(['Source','Status','Collected'],[(k,v.get('status'),v.get('collected_at')) for k,v in (context or {}).items() if isinstance(v,dict)])
@@ -105,7 +110,8 @@ def render(state,context=None):
 <body><h1>Financial Advisor</h1><p>Private simulated portfolio · {esc(state['last_date'])} · No real orders</p>
 <div class="cards"><div class="card">Balance (USD)<b>{value:.2f}</b></div><div class="card">Total P/L (USD)<b>{value-e.START:+.2f}</b></div><div class="card">SPY (USD)<b>{state['benchmark']:.2f}</b></div><div class="card">Drawdown<b>{a['max_drawdown']:.2%}</b></div></div>
 <p>Risk halt: {esc(a['halted'])} · Policy: {esc(state.get('primary_policy','adaptive'))} · Market: {esc(market.get('trend','unknown'))} / {esc(market.get('volatility','unknown'))}</p>
-<h2>Next decision review</h2>{challenges}{section}
+<h2>Next decision review</h2><p>{esc(monitor.reason(state.get('pending') or {}))}</p>{challenges}
+<h2>Isolated 34/40 trend test</h2><p>{esc(monitor.summary(state))}</p>{stress_html}{section}
 <h2>Portfolio growth (USD)</h2><svg viewBox="0 0 800 250" role="img" aria-label="Portfolio and benchmark equity history"><path d="M42 20V210H770" fill="none" stroke="#8d99a8"/>
 <text x="45" y="17" font-size="12">{hi:.2f}</text><text x="45" y="228" font-size="12">{lo:.2f}</text>
 <polyline points="{points(1)}" fill="none" stroke="#176a84" stroke-width="2.5"/><polyline points="{points(2)}" fill="none" stroke="#8b5d25" stroke-width="2.5"/>

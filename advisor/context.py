@@ -86,7 +86,9 @@ def fundamentals(now,cache=None):
 
 def macro(now):
     key=os.environ.get('FRED_API_KEY')
-    if not key: return {'status':'not_configured'}
+    if not key:
+        from .public_economy import latest
+        return latest(now, MACRO)
     vintage=(now.astimezone(ET).date()-timedelta(days=1)).isoformat(); results={}
     for series in MACRO:
         try:

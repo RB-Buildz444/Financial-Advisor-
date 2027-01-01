@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from . import engine as e
 from .data import collect_cached
-from . import lab, context, dashboard, v3, intelligence, capital, v4, v5, v6, v12
+from . import lab, monitor, stress, context, dashboard, v3, intelligence, capital, v4, v5, v6, v12
 
 
 def atomic(path, content):
@@ -19,7 +19,7 @@ def atomic(path, content):
         if os.path.exists(temp): os.unlink(temp)
 
 
-def run_cycle(history, state=None, feed='fixture'):
+def run_cycle(history, state=None, feed='fixture', observed_at=None):
     dates = [b['date'] for b in history[e.BENCHMARK]]
     if len(dates)<499 or dates!=sorted(set(dates)) or any([b['date'] for b in bars]!=dates for bars in history.values()):
         raise ValueError('Unaligned or insufficient daily history')
@@ -34,6 +34,7 @@ def run_cycle(history, state=None, feed='fixture'):
     prev=state['last_date']
     if prev == dates[-1]: return state
     if prev and prev not in dates: raise ValueError('Checkpoint absent from market history; refusing to reset')
+    monitor.track(state, history, observed_at)
     lab.init(state,dates[-1])
     v3.init(state)
     if prev:
@@ -71,7 +72,7 @@ def run_cycle(history, state=None, feed='fixture'):
     strategy=e.Strategy(**state['strategy']); a=state['account']
     desired=e.CASH if a['halted'] else e.target(strategy,history,last)
     pending={'signal_date':dates[-1],'target':desired,'strategy':strategy.name,
-             'reason':'drawdown circuit breaker' if a['halted'] else 'validated rule; next available session open',
+             'reason':monitor.explain(strategy, desired, a['halted'], state['research'][-1]['candidates']),
              'market_regime':state['market_regime'],'policy':state['primary_policy']}
     state['pending']=pending
     legacy=pending.copy()
@@ -83,7 +84,7 @@ def run_cycle(history, state=None, feed='fixture'):
     return state
 
 
-def report(state):
+def report(state, diagnostics=None, sources=None):
     a=state['account']; value=e.equity(a); profit=value-e.START; b=state['benchmark']; p=state['pending']
     lines=['# Financial Advisor — paper portfolio','',f"**Market session:** {state['last_date']} | **Data feed:** {state['feed']}",
            '', '| Metric | Value |','|---|---:|',f'| Starting balance | ${e.START:.2f} |',f'| Current balance | ${value:.4f} |',
@@ -92,17 +93,26 @@ def report(state):
            f'| Cash comparison | ${e.START:.2f} |',f'| Excess return vs SPY | {(value-b)/e.START:+.2%} |',
            f'| Maximum drawdown | {a["max_drawdown"]:.2%} |',f'| Simulated trading costs | ${a["costs"]:.4f} |',f'| Fills | {a["trades"]} |',
            '',f'**Next-open target:** {p["target"]} ({p["strategy"]})',f'**Risk halt:** {a["halted"]}',
-           '', '## Latest strategy research','', '| Strategy | Train return | Validation return | Validation drawdown |','|---|---:|---:|---:|']
+           '', '**Decision reason**  '+monitor.reason(p), '', '## Isolated 34/40 trend test', '', monitor.summary(state),
+           '', '## Latest strategy research','', '| Strategy | Train return | Validation return | Validation drawdown | Score (points) | Assessment |','|---|---:|---:|---:|---:|---|']
     if p.get('review'):
         lines.insert(lines.index('## Latest strategy research'), '**Counterargument:** '+p['review']['counterargument']+'\n')
     for x in state['research'][-1]['candidates']:
-        lines.append(f'| {x["name"]} | {x["training"]["return"]:+.2%} | {x["validation"]["return"]:+.2%} | {x["validation"]["drawdown"]:.2%} |')
+        lines.append(f'| {x["name"]} | {x["training"]["return"]:+.2%} | {x["validation"]["return"]:+.2%} | {x["validation"]["drawdown"]:.2%} | {100*x["validation"]["score"]:+.2f} | {monitor.verdict(x)} |')
     lines += ['', '## Recent audit events','']
     for event in state['events'][-10:]:
-        if event['kind']=='decision': lines.append(f'- {event["date"]}: target {event["target"]}; {event["reason"]}.')
+        if event['kind']=='decision': lines.append(f'- {event["date"]}: target {event["target"]}; {monitor.reason(event)}.')
         else:
             lines.append(f'- {event["date"]}: {len(event["fills"])} simulated fill(s); balance ${event["equity"]:.4f}'+ (' (catch-up)' if event['missed_session'] else '')+'.')
             for f in event['fills']: lines.append(f'  - {f["side"]} {f["symbol"]}: ${f["notional"]:.4f} notional; ${f["cost"]:.4f} cost.')
+    if diagnostics:
+        lines += ['', '## Crash and recovery diagnostics', ''] + ['- '+x for x in stress.summary(diagnostics)]
+    if sources:
+        lines += ['', '## Research coverage', '']
+        for name, detail in sources.items():
+            extra = ', '.join(f'{k.replace("_"," ")} {v}' for k,v in detail.items()
+                              if k not in ('age_seconds','status','checked_at') and v is not None)
+            lines.append(f"- {name.replace('_',' ')} · {detail['status']}" + (' · '+extra if extra else ''))
     lines += lab.report_lines(state)
     lines += v3.report_lines(state)
     lines += capital.report_lines(state)
@@ -119,6 +129,7 @@ def main():
     parser.add_argument('--legal-archive',type=Path,help='Read-only research-v11 directory from the public archive')
     parser.add_argument('--output',type=Path,default=Path('output'))
     parser.add_argument('--research-only',action='store_true',help='Collect context without settling or generating paper trades')
+    parser.add_argument('--same-session', action='store_true', help='Refresh only the saved session on deployment')
     parser.add_argument('--no-context',action='store_true',help='Daily portfolio only')
     parser.add_argument('--check-data',action='store_true',help='Read-only daily provider and alignment preflight; no portfolio writes')
     parser.add_argument('--check-sources',action='store_true',help='Read-only provider connectivity probes')
@@ -149,9 +160,14 @@ def execute(args):
             stage='market_data'
             v5.health(args.output,mode,stage,'running')
             history,feed=collect_cached(args.output/'cache')
+            if getattr(args,'same_session',False) and (not state or state['last_date'] != history[e.BENCHMARK][-1]['date']):
+                raise RuntimeError('Deployment refresh cannot settle a new session')
             stage='portfolio'
             v5.health(args.output,mode,stage,'running')
             state=run_cycle(history,state,feed)
+            if 'trend_observer' not in state:
+                # Install the new observer on a same-session upgrade. No account replay.
+                monitor.track(state, history)
             atomic(p,json.dumps(state,indent=2,allow_nan=False)+'\n')
             stage='reports'
             v5.health(args.output,mode,stage,'running')
@@ -191,6 +207,12 @@ def execute(args):
             result['court_review'] = court_review.review(
                 getattr(args, 'legal_archive', None), datetime.now(timezone.utc), state,
                 os.environ.get('ADVISOR_WATCHLIST', ''))
+        diagnostics = None
+        path = args.output/'stress.json'
+        if path.exists():
+            diagnostics = json.loads(path.read_text())
+            if result is not None:
+                result['stress'] = diagnostics
         stage='final_reports'
         operational=v5.health(args.output,mode,stage,'running',snapshot=result)
         if state is not None:
@@ -199,12 +221,14 @@ def execute(args):
             atomic(args.output/'dashboard.html',dashboard.render(state,display))
         if result is not None:
             context.atomic_json(args.output/'research_latest.json',result)
-        stage='complete'
-        v5.health(args.output,mode,stage,'completed',snapshot=result)
         if not args.research_only:
-            print(report(state))
+            final = report(state, diagnostics, operational['sources'])
+            atomic(args.output/'latest.md', final)
+            print(final)
         else:
             print('Research snapshot collected; no portfolio changes.')
+        stage='complete'
+        v5.health(args.output,mode,stage,'completed',snapshot=result)
     except Exception as exc:
         v5.health(args.output,mode,stage,'failed',snapshot=result,error=exc)
         raise

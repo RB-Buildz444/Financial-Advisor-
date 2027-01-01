@@ -124,6 +124,9 @@ def record_library(state, rows, info, date):
         row['evaluations']+=1; row['last_seen']=date; row['latest_training']=x['metrics']
     for x in rows:
         row=library[x['name']]
+        if x['strategy']['kind']=='cash':
+            row.update(status='baseline', latest_validation=x['validation'], latest_holdout=x['holdout'])
+            continue
         passed=x['training']['score']>0 and x['validation']['score']>0 and x['validation']['return']>0
         row['validation_passes' if passed else 'validation_failures']+=1
         row['latest_validation']=x['validation']; row['latest_holdout']=x['holdout']

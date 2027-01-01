@@ -87,7 +87,7 @@ def fetch_xml(url,agent):
         raise ValueError('Unsupported XML')
     return payload
 
-def collect(now,known_parsed=None,cache=None,mapping=None):
+def collect(now,known_parsed=None,cache=None,mapping=None,previous=None):
     agent=os.environ.get('SEC_USER_AGENT')
     if not agent: return {'status':'not_configured','filings':[]}
     mapping=mapping if mapping is not None else context.sec_tickers(now,cache=cache,agent=agent)
@@ -106,19 +106,40 @@ def collect(now,known_parsed=None,cache=None,mapping=None):
             errors.append(symbol); continue
         for row in filings:
             row['people']=[]; row['transactions']=[]; row['detail_status']='metadata_only'
-            if row['form'] in ('4','4/A'):
-                if row['id']+':'+row['symbol'] in known_parsed:
-                    row['detail_status']='already_parsed'
-                elif parsed>=24: deferred+=1; row['detail_status']='budget_deferred'
-                else:
-                    parsed+=1
-                    try:
-                        time.sleep(.25)
-                        row['people'],row['transactions']=form4(fetch_xml(row['document_url'],agent),row)
-                        row['detail_status']='parsed'
-                    except (ValueError,ET.ParseError,HTTPError,URLError,TimeoutError,OSError):
-                        row['detail_status']='unavailable'
             rows.append(row)
+    # Always give fresh disclosures priority, then the existing backlog, then retries.
+    # The previous attempt count keeps an unavailable XML file from starving its peers.
+    previous = previous or {}
+    tasks = []
+    for row in rows:
+        if row['form'] not in ('4', '4/A'):
+            continue
+        key = row['id']+':'+row['symbol']
+        if key in known_parsed:
+            row['detail_status'] = 'already_parsed'
+            continue
+        row['xml_attempts'] = previous.get(key, {}).get('xml_attempts', 0)
+        tasks.append(row)
+    tasks.sort(key=lambda r: utc(r['published_at']), reverse=True)
+    tasks.sort(key=lambda r: r['xml_attempts'])
+    # Allow two more bounded batches for a backlog. Keep the SEC pacing unchanged.
+    limit = 72 if previous else 24
+    stop = time.monotonic() + 65
+    for row in tasks:
+        if parsed >= limit or time.monotonic() >= stop:
+            deferred += 1
+            row['detail_status'] = 'budget_deferred'
+            continue
+        parsed += 1
+        row['xml_attempts'] += 1
+        try:
+            time.sleep(.25)
+            row['people'], row['transactions'] = form4(fetch_xml(row['document_url'],agent), row)
+            row['detail_status'] = 'parsed'
+        except (ValueError, ET.ParseError, OSError) as exc:
+            row['detail_status'] = 'unavailable'
+            if isinstance(exc, HTTPError) and exc.code in (403, 429):
+                limit = 0
     return {'status':'partial' if errors or deferred or any(r['detail_status']=='unavailable' for r in rows) else 'ok',
             'filings':rows,'failed_symbols':errors,'deferred_xml':deferred,
             'note':'Bounded current-watchlist SEC research; Form 4 transaction date is not disclosure time.'}
@@ -221,7 +242,7 @@ def enrich(output,snapshot,now,history=None):
     ledger=json.loads(path.read_text()) if path.exists() else {'schema':1,'filings':{}}
     if ledger.get('schema')!=1: raise ValueError('Unknown intelligence schema')
     known_parsed={k for k,v in ledger['filings'].items() if v.get('detail_status')=='parsed'}
-    source=context.cached('public-filings',lambda t:collect(t,known_parsed=known_parsed,cache=output/'cache'),now,output/'cache',21600)
+    source=context.cached('public-filings',lambda t:collect(t,known_parsed=known_parsed,cache=output/'cache',previous=ledger['filings']),now,output/'cache',21600)
     snapshot['public_filings']=source
     government=context.cached('government-awards',government_awards,now,output/'cache',86400)
     snapshot['government_awards']=government
@@ -246,7 +267,8 @@ def enrich(output,snapshot,now,history=None):
     snapshot['market_intelligence']['analytics']=influence_analysis.analyze(
         list(ledger['filings'].values()),network,list(ledger.get('impact',{}).values()),
         snapshot.get('news',{}).get('data',{}).get('articles',[]),now)
-    holdings=context.cached('institutional-holdings',institutional.collect,now,output/'cache',86400)
+    holdings=context.cached('institutional-holdings',
+        lambda t: institutional.collect(t,ledger.get('institutional_reports')),now,output/'cache',21600)
     policy=context.cached('federal-reserve-publications',institutional.federal_reserve,now,output/'cache',21600)
     snapshot['institutional_holdings']=holdings
     snapshot['official_policy']=policy
