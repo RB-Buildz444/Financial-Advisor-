@@ -31,6 +31,12 @@ def source_health(snapshot, now):
             except (ValueError, KeyError, TypeError):
                 status = "invalid_timestamp"
         rows[key] = {"status": status, "age_seconds": age}
+    news = snapshot.get('news', {}).get('data', {})
+    if 'watch' in news:
+        rows['news'].update({k: news['watch'][k] for k in (
+            'new','revised','pending','invalid','expired','last_complete')})
+        rows['news']['daily_list_limited'] = news['truncated']
+        rows['news']['keyword_matches_shown'] = len(news['highlights'])
     for key in ('public_filings', 'institutional_holdings', 'economic_calendar'):
         src = snapshot.get(key, {})
         details = src.get('data', {})

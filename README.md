@@ -1,5 +1,13 @@
 # Financial Advisor — V12 paper research
 
+## Private news checks
+
+The private runner checks Alpaca news for the fixed 20 symbols every four hours, including weekends. Each check reads headline metadata and writes only the private news checkpoint. The Actions summary lists recent keyword matches for earnings, legal, company and economic events. These labels are for review only. The checks have no authority to place orders or alter the simulation. Company-specific news can miss broader events, and scheduled jobs or feeds can be delayed.
+
+Each request picks up from the last saved window with a 30-minute overlap. Article IDs and headline or ticker changes separate new and revised stories from repeats. New data comes first, with up to four pages of 50 items plus up to four pages from one unfinished older window. Malformed records and unfinished pages leave coverage partial. A failed live request keeps its prior boundary. The rolling checkpoint retains seven days. Longer gaps are flagged when they expire. The initial scan requests about two days.
+
+The daily report still uses up to 200 articles from the last 48 hours for its existing research. A separate dashboard table lists up to 15 recent keyword matches over four days. The dashboard is a snapshot. For the most recent check, use the private Actions summary. Daily and news-only jobs share a lock. The daily runner also retains the existing seven-day literature cache to avoid repeating successful searches.
+
 ## Daily paper review
 
 The private runner checks for a new NYSE session once per weekday after 9 p.m. Eastern. The exchange calendar and the saved checkpoint suppress duplicate settlements. Automatic operation needs an initialized private ledger, a pinned commit and ADVISOR_ENABLED. Manual preflight and research remain separate. See [private setup](deploy/SETUP.md).

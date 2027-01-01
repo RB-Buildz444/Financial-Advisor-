@@ -188,3 +188,25 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(result['courtlistener']['stale_issuers'],0)
         self.assertEqual(result['courtlistener']['pending_extras'],3)
         self.assertEqual(result['institutional_holdings']['failures'],1)
+
+
+class NewsReportingTests(unittest.TestCase):
+    def test_news_status_and_sanitized_display(self):
+        from advisor import news_watch
+        article = dict(id=8, headline='Earnings <script>example</script>', symbols=['MSFT'],
+                       created_at=NOW.isoformat())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                context, 'request_json', return_value=dict(news=[article, {}])):
+            snapshot = dict(news=news_watch.collect(Path(tmp), NOW))
+        sources = v5.source_health(snapshot, NOW)
+        self.assertEqual(sources['news']['status'], 'partial')
+        self.assertEqual(sources['news']['pending'], 1)
+        self.assertEqual(sources['news']['keyword_matches_shown'], 1)
+        state = run.run_cycle(fixture())
+        original = copy.deepcopy(state)
+        html = dashboard.render(state, snapshot)
+        self.assertIn('Incomplete coverage', html)
+        self.assertIn('&lt;script&gt;example&lt;/script&gt;', html)
+        self.assertNotIn('<script>example', html)
+        self.assertIn('pending 1', run.report(state, sources=sources))
+        self.assertEqual(state, original)

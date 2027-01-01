@@ -12,6 +12,12 @@ The public repository's own paper workflow remains guarded (skips on public repo
 
 To stop: disable the private workflow or remove schedules. Never delete or overwrite the state to reset losses. Back up private state periodically. Research-only runs do not modify the account. A missing state with an existing report, changed feed or changed universe is rejected. If a state commit fails, investigate and retry from the preserved checkpoint; do not force-push or invent past decisions.
 
+## News-only checks
+
+The private template schedules news at 01:23, 05:23, 09:23, 13:23, 17:23 and 21:23 UTC every day. Manual mode `news` runs the same collector. It uses the existing Alpaca data credentials after the focused tests pass. The worker skips package installs, exchange settlement, full research and historical studies. Each check consumes a private Actions run. Remove only the second schedule to turn off additional checks while retaining news in the daily report.
+
+Keep `output/news_watch.json` private. Its `through` time tracks the newest requested interval with a response. Inspect `status`, `last_complete`, `invalid`, `expired` and `pending` for coverage. An unavailable feed can leave cached stories visible. Check the run summary for recent matches. No external notifications are sent. Daily health and the paper ledger are separate from this checkpoint.
+
 ## V4 activation
 Leave the workflow disabled and ADVISOR_ENABLED unset until ready. When minutes are available, verify public CI on the exact pinned SHA, enable the workflow, set ADVISOR_ENABLED=true, and manually run preflight first. This makes live read-only provider requests without writing state. Disable the workflow again if any required data source fails; only then select daily or research. The pinned SHA must be re-audited on each upgrade. PIP downloads are cached; provider data is not stored in GitHub Actions cache. The V4 ledger is committed only in the private destination. Existing separate runners must adopt this new template explicitly.
 

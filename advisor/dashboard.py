@@ -40,6 +40,21 @@ def render(state,context=None):
                            'Unavailable' if x['mean_excess_sector'] is None else
                            f"{x['sector_proxy']} {x['mean_excess_sector']:+.2%}") for x in signals['historical'] + signals['observed_studies']])
         section += '<p>Historical associations only. Event matches can be uncertain. No automatic promotion.</p>'
+    news = (context or {}).get('news', {}).get('data', {})
+    watch = news.get('watch', {})
+    news_html = ''
+    if watch:
+        news_html = ('<h2>Market news</h2><p>Checked '+esc(watch['checked_at'])+
+                     ' · '+esc(watch['status'])+' · Last complete check '+
+                     esc(watch['last_complete'] or 'unknown')+' · '+esc(watch['new'])+
+                     ' new · '+esc(watch['revised'])+' revised · '+esc(watch['pending'])+
+                     ' pending windows</p>')
+        if watch['status'] != 'ok':
+            news_html += '<p><strong>Incomplete coverage. Saved headlines may be out of date.</strong></p>'
+        news_html += '<p>Up to 15 keyword matches from the last four days. For review only.</p>'
+        news_html += table(['Topic','Symbols','Headline','Updated (UTC)','First seen (UTC)'],
+                           [(r['topic'],r['symbols'],r['headline'],r['updated'],r['seen'])
+                            for r in news['highlights']])
     courts = (context or {}).get('court_review')
     if courts:
         section += '<h2>CourtListener coverage</h2><p>Checked as of '+esc(courts['as_of'])+'</p>'
@@ -110,7 +125,7 @@ def render(state,context=None):
 <body><h1>Financial Advisor</h1><p>Private simulated portfolio · {esc(state['last_date'])} · No real orders</p>
 <div class="cards"><div class="card">Balance (USD)<b>{value:.2f}</b></div><div class="card">Total P/L (USD)<b>{value-e.START:+.2f}</b></div><div class="card">SPY (USD)<b>{state['benchmark']:.2f}</b></div><div class="card">Drawdown<b>{a['max_drawdown']:.2%}</b></div></div>
 <p>Risk halt: {esc(a['halted'])} · Policy: {esc(state.get('primary_policy','adaptive'))} · Market: {esc(market.get('trend','unknown'))} / {esc(market.get('volatility','unknown'))}</p>
-<h2>Next decision review</h2><p>{esc(monitor.reason(state.get('pending') or {}))}</p>{challenges}
+<h2>Next decision review</h2><p>{esc(monitor.reason(state.get('pending') or {}))}</p>{challenges}{news_html}
 <h2>Isolated 34/40 trend test</h2><p>{esc(monitor.summary(state))}</p>{stress_html}{section}
 <h2>Portfolio growth (USD)</h2><svg viewBox="0 0 800 250" role="img" aria-label="Portfolio and benchmark equity history"><path d="M42 20V210H770" fill="none" stroke="#8d99a8"/>
 <text x="45" y="17" font-size="12">{hi:.2f}</text><text x="45" y="228" font-size="12">{lo:.2f}</text>

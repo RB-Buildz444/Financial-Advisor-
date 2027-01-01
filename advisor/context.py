@@ -37,25 +37,10 @@ def external(host,path,params=None,agent='Financial-Advisor/2'):
     raise RuntimeError('Source unavailable')
 
 def news(now):
-    params={'symbols':','.join(SYMBOLS),'start':stamp(now-timedelta(days=2)),'end':stamp(now),
-            'limit':50,'sort':'desc','include_content':'false'}
-    seen=set(); tokens=set(); rows=[]; truncated=False
-    for _ in range(4):
-        data=request_json('/v1beta1/news',params)
-        for item in data.get('news') or []:
-            key=item.get('id')
-            if key is None or key in seen: continue
-            created=datetime.fromisoformat(item['created_at'].replace('Z','+00:00'))
-            updated=datetime.fromisoformat((item.get('updated_at') or item['created_at']).replace('Z','+00:00'))
-            if created>now or updated>now: continue
-            seen.add(key)
-            rows.append({k:item.get(k) for k in ('id','created_at','updated_at','source','symbols','url','headline')})
-        token=data.get('next_page_token')
-        if not token: break
-        if token in tokens: raise RuntimeError('Repeated news token')
-        tokens.add(token); params['page_token']=token
-    else: truncated=True
-    return {'articles':rows,'coverage_counts':{s:sum(s in (x.get('symbols') or []) for x in rows) for s in SYMBOLS},'truncated':truncated}
+    from . import news_watch
+    rows, token, invalid, _ = news_watch.fetch(now-timedelta(days=2), now)
+    return dict(news_watch.snapshot(rows), truncated=bool(token), invalid=invalid,
+                status='partial' if token or invalid else 'ok')
 
 def fundamentals(now,cache=None):
     agent=os.environ.get('SEC_USER_AGENT')
@@ -164,11 +149,12 @@ def cached(name,fetch,now,cache,ttl):
         return {'collected_at':stamp(now),'status':'unavailable','cached':False}
 
 def collect_context(output,now=None,include_slow=True,write_latest=True):
+    from . import news_watch
     now=now or datetime.now(timezone.utc); cache=output/'cache'
     feed=os.environ.get('ALPACA_FEED','iex')
     if feed not in ('iex','sip'): raise ValueError('Unsupported feed')
     result={'collected_at':stamp(now),'purpose':'research only; no order execution or historical backfill',
-        'news':cached('news',news,now,cache,1800),'intraday':cached('intraday-'+feed,intraday,now,cache,600)}
+        'news':news_watch.collect(output,now),'intraday':cached('intraday-'+feed,intraday,now,cache,600)}
     if include_slow:
         result['fundamentals']=cached('fundamentals',lambda t:fundamentals(t,cache=cache),now,cache,43200)
         result['macro']=cached('macro',macro,now,cache,43200)
