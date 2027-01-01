@@ -350,7 +350,7 @@ def report_lines(state):
     rows+=['',f"Bounded new combinations tested: {len(x['invention'])}; admitted to isolated forward trials: {sum(r['accepted_for_shadow'] for r in x['invention'])}.",'','### Independent challenge review']
     for r in x['reviews'][-1]['candidates'] if x['reviews'] else []:
         rows.append('- '+r['name']+': '+('; '.join(r['reasons']) or 'passed experimental gates'))
-    rows+=['','### Market replay coverage']
+    rows+=['','### Market replay coverage (V3 daily feed only)']
     rows += [f'- {n}: {r["status"]}' for n,r in x['replay'].items()]
     if x['outcomes']:
         o=x['outcomes'][-1]

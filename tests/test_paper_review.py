@@ -152,6 +152,18 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(result['status'],'ok')
         self.assertEqual(len(result['events']),3)
 
+    def test_schedule_fallback_expiry_and_live_precedence(self):
+        with patch.object(public_economy, 'read', side_effect=TimeoutError):
+            result = public_economy.calendar(NOW)
+            self.assertEqual([r['date'] for r in result['events']],
+                             ['2027-01-08','2027-01-13','2027-02-05','2027-02-11'])
+            self.assertEqual(result['failed'],['Gross Domestic Product'])
+            self.assertFalse(public_economy.calendar(NOW.replace(year=2028))['events'])
+        corrected = 'BEGIN:VEVENT\nSUMMARY:Consumer Price Index\nDTSTART:20270114T133000Z\nEND:VEVENT'
+        with patch.object(public_economy,'read',side_effect=[corrected,TimeoutError()]):
+            result = public_economy.calendar(NOW)
+        self.assertEqual([e['date'] for e in result['events'] if e['release_id']==10],['2027-01-14'])
+
     def test_backlog_retry_and_cooldown(self):
         rows = [dict(id=str(i), symbol='X',form='4',published_at=NOW.isoformat(),document_url='xml') for i in range(55)]
         with patch.dict(os.environ,{'SEC_USER_AGENT':'fixture'}), patch.object(context,'STOCKS',['X']), \

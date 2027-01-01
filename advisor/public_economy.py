@@ -102,9 +102,17 @@ CALENDARS = {
 }
 
 
+# Date-only BLS schedules reviewed January 1, 2027. Live revisions take precedence.
+# Only fill a missing series, and never extrapolate beyond published dates.
+BLS_BACKUP = {
+    10: ('cpi', (13, 11, 10, 13, 12, 10, 14, 11, 14, 14, 10, 10)),
+    50: ('empsit', (8, 5, 5, 2, 7, 4, 2, 6, 3, 8, 5, 3)),
+}
+
+
 def calendar(now):
     start = now.astimezone(ET).date()
-    events, failed = {}, []
+    events, failed, backup = {}, [], []
     for url, releases in CALENDARS.items():
         found = set()
         try:
@@ -133,6 +141,21 @@ def calendar(now):
                         found.add(title)
         except (OSError, ValueError, TypeError):
             pass
-        failed.extend(sorted(set(releases)-found))
+        for title in sorted(set(releases)-found):
+            rid = releases[title]
+            used = False
+            if rid in BLS_BACKUP and start >= date(2027, 1, 1):
+                filename, schedule = BLS_BACKUP[rid]
+                for month, number in enumerate(schedule, 1):
+                    day = date(2027, month, number)
+                    if start <= day <= start+timedelta(days=45):
+                        events[day, rid] = dict(title=title, date=day.isoformat(), release_id=rid,
+                            source_url=f'https://www.bls.gov/schedule/news_release/{filename}.htm',
+                            status='BLS schedule saved 2027-01-01, subject to change')
+                        used = True
+            if used:
+                backup.append(title)
+            if not used or start+timedelta(days=45)>date(2027,12,31):
+                failed.append(title)
     return dict(status='ok' if not failed else 'partial' if events else 'unavailable',
-                events=[events[k] for k in sorted(events)], failed=failed, source='BLS and BEA calendars')
+                events=[events[k] for k in sorted(events)], failed=failed, backup=backup, source='BLS and BEA calendars')

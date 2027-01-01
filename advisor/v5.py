@@ -36,6 +36,9 @@ def source_health(snapshot, now):
         details = src.get('data', {})
         rows[key] = dict(status=src.get('status','not_collected'),
                          failures=len(details.get('failed_symbols', details.get('failures', details.get('failed',[])))))
+    backups = snapshot.get('economic_calendar', {}).get('data', {}).get('backup', [])
+    if backups:
+        rows['economic_calendar']['saved_BLS_schedule'] = ', '.join(backups)
     filings = snapshot.get('public_filings', {}).get('data', {})
     rows['public_filings']['deferred'] = filings.get('deferred_xml',0)
     rows['public_filings']['unavailable'] = sum(

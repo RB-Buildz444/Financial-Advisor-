@@ -102,7 +102,7 @@ def render(state,context=None):
     comparisons=table(['Statement','Transaction','Status'],[(r['statement'].get('evidence'),r['transaction']['kind'],r['status']) for r in intel.get('words_vs_actions',[])[:50]])
     upcoming=table(['Event','Date','Source'],[(r.get('evidence'),r.get('event_at'),r.get('source_url')) for r in intel.get('reviewed_evidence',{}).get('upcoming',[])[:50]])
     material=table(['Ticker','Reported items','Published','Source'],[(r['symbol'],', '.join(r['items']),r['published_at'],r['source_url']) for r in intel.get('material_company_events',[])[-50:]])
-    economic=table(['Scheduled economic release','Date','Source'],[(r['title'],r['date'],r['source_url']) for r in intel.get('scheduled_economic_events',[])[:50]])
+    economic=table(['Scheduled economic release','Date','Source','Coverage'],[(r['title'],r['date'],r['source_url'],r.get('status','')) for r in intel.get('scheduled_economic_events',[])[:50]])
     linked=table(['Origin','Candidate ticker','Public source','Status'],[(r['from_symbol'],r['to_symbol'],r['source_url'],r['status']) for r in intel.get('corporate_link_candidates',[])[-50:]])
     event_trial=table(['Isolated paper account','Balance USD','Max drawdown','Fills'],[(k,f"{e.equity(a):.2f}",f"{a['max_drawdown']:.2%}",a['trades']) for k,a in intel.get('event_experiment',{}).get('accounts',{}).items()])
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Financial Advisor</title>
