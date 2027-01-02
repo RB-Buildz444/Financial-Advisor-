@@ -64,7 +64,7 @@ def weights(target,history):
     if sum(target.values())>e.MAX_WEIGHT+1e-9: raise ValueError('Exposure limit')
     return target
 
-def portfolio_step(a,history,i,target=None,cost_rate=e.COST,day=False):
+def portfolio_step(a,history,i,target=None,cost_rate=e.COST,day=False,*,marker=e.mark,trim_only=False):
     """Prior signal, next open. Synthetic notional, self-financing after costs."""
     if not 0<=cost_rate<1: raise ValueError('Invalid cost')
     desired=weights(target,history)
@@ -81,7 +81,7 @@ def portfolio_step(a,history,i,target=None,cost_rate=e.COST,day=False):
         fills.append({'symbol':s,'side':side,'notional':gross,'cost':fee,'open':price})
     for s in list(pos):
         b=history[s]; pos[s]*=b[i]['o']/b[i-1]['c']
-    synchronize(a); e.mark(a)
+    synchronize(a); marker(a)
     if a['halted']: desired={}
     if desired is not None:
         # Reserve worst-case turnover costs before sizing targets; sell first.
@@ -89,18 +89,18 @@ def portfolio_step(a,history,i,target=None,cost_rate=e.COST,day=False):
         for s in sorted(pos):
             excess=pos[s]-budget*desired.get(s,0.)
             if excess>1e-9: fill(s,'SELL',excess,history[s][i]['o'])
-        for s,w in sorted(desired.items()):
+        for s,w in sorted(desired.items()) if not trim_only else ():
             gross=min(max(0.,budget*w-pos.get(s,0.)),max(0.,a['cash'])/(1+cost_rate))
             fill(s,'BUY',gross,history[s][i]['o'])
     for s in list(pos):
         b=history[s][i]; pos[s]*=b['c']/b['o']
-    synchronize(a); e.mark(a)
+    synchronize(a); marker(a)
     if day:
         for s in sorted(pos):
             count=len(fills)
             fill(s,'SELL',pos[s],history[s][i]['c'])
             if len(fills)>count: fills[-1]['execution']='close'
-    synchronize(a); e.mark(a)
+    synchronize(a); marker(a)
     if a['cash'] < -1e-8 or not math.isfinite(e.equity(a)) or any(v<0 or not math.isfinite(v) for v in pos.values()):
         raise ValueError('Invalid diversified ledger')
     return fills
@@ -304,13 +304,16 @@ def review(x,name):
     if not all(c['pass'] for c in checks.values()): reasons.append('insufficient persistent paired forward edge')
     return {'name':name,'eligible':not reasons,'reasons':reasons,'comparisons':checks,'metrics':metrics(a)}
 
-def signal(state,h,i,weekly):
+def signal(state,h,i,weekly,*,offline_filter=None):
     x=init(state); d=h[e.BENCHMARK][i]['date']; legacy=state['pending']['target']
     if weekly or not x['historical']:
         invent(x,h,i+1)
-        x['historical']=historical(h,i+1,(*active_challengers(x),'day_open_close','control_spy','control_cash'))
-        x['replay']=crisis_replay(h)
-        reviews=[review(x,n) for n in active_challengers(x)]
+        if offline_filter is None:
+            x['historical']=historical(h,i+1,(*active_challengers(x),'day_open_close','control_spy','control_cash'))
+            x['replay']=crisis_replay(h)
+            reviews=[review(x,n) for n in active_challengers(x)]
+        else:
+            reviews=offline_filter(x,h,i+1)
         x['reviews'].append({'date':d,'candidates':reviews})
         passed=[r for r in reviews if r['eligible']]
         selected=max(passed,key=lambda r:r['metrics']['return']-r['metrics']['drawdown'])['name'] if passed else None

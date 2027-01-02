@@ -38,6 +38,12 @@ def discover(history,end):
     pool=list(dict.fromkeys(e.candidates()+extra))
     index=e.build_index(history)
     train=[(s,e.simulate(s,history,start,val,index=index)) for s in pool]
+    return finalize(history,end,train,index)
+
+
+def finalize(history,end,train,index,*,compact=False):
+    """Use the same shortlist and validation gates for precomputed training rows."""
+    hold=end-63; val=hold-63; start=val-252
     train.sort(key=lambda x:(x[1]['score'],x[0].name),reverse=True)
     shortlist=list(dict.fromkeys([s for s,_ in train[:8]]+[next(s for s,_ in train if s.kind==k) for k in ('cash','benchmark','momentum','trend','reversion')]))
     lookup=dict(train)
@@ -52,8 +58,8 @@ def discover(history,end):
         families[kind]=row['strategy'] if row else asdict(e.Strategy('cash'))
     for x in rows:
         x['holdout']=e.simulate(e.Strategy(**x['strategy']),history,hold,end,index=index)
-    return winner,rows,{'candidate_count':len(pool),'generated_count':len(extra),'families':families,
-        'holdout':e.simulate(winner,history,hold,end,index=index),'training_results':[{'name':s.name,'strategy':asdict(s),'metrics':m} for s,m in train], 'periods':{'training':[start,val],'validation':[val,hold],'holdout':[hold,end]}}
+    return winner,rows,{'candidate_count':len(train),'generated_count':len(train)-len(e.candidates()),'families':families,
+        'holdout':e.simulate(winner,history,hold,end,index=index),'training_results':[{'name':s.name,'strategy':asdict(s),'metrics':m} for s,m in train if not compact or s in shortlist], 'periods':{'training':[start,val],'validation':[val,hold],'holdout':[hold,end]}}
 
 def init(state,date):
     if 'experiments' in state: return

@@ -1,5 +1,9 @@
 # Financial Advisor — V12 paper research
 
+## Offline replay
+
+The [offline study](study/README.md) compares drawdown stops, candidate pools and trading frequency on a locally supplied snapshot. Run it separately from the scheduled paper advisor. Keep prices and outputs private.
+
 ## Private news checks
 
 The private runner checks Alpaca news for the fixed 20 symbols every four hours, including weekends. Each check reads headline metadata and writes only the private news checkpoint. The Actions summary lists recent keyword matches for earnings, legal, company and economic events. These labels are for review only. The checks have no authority to place orders or alter the simulation. Company-specific news can miss broader events, and scheduled jobs or feeds can be delayed.

@@ -100,7 +100,7 @@ def mark(a):
         a['halted'] = True
 
 
-def step(a, history, i, desired=None, cost_rate=COST):
+def step(a, history, i, desired=None, cost_rate=COST, *, marker=mark):
     """Close-to-close: old holding gaps to open, fill prior decision, then mark close.
 
     Values are synthetic adjusted-price exposure, not executable broker shares.
@@ -111,7 +111,7 @@ def step(a, history, i, desired=None, cost_rate=COST):
     if old != CASH:
         bars = history[old]
         a['holding'] *= bars[i]['o'] / bars[i-1]['c']
-    mark(a)
+    marker(a)
     desired = CASH if a['halted'] else desired
     fills = []
     if desired is not None and (desired != old or (old != CASH and a['holding'] > equity(a)*MAX_WEIGHT + 1e-9)):
@@ -135,7 +135,7 @@ def step(a, history, i, desired=None, cost_rate=COST):
     if a['asset'] != CASH:
         bar = history[a['asset']][i]
         a['holding'] *= bar['c']/bar['o']
-    mark(a)
+    marker(a)
     if not math.isfinite(equity(a)) or a['cash'] < -1e-8 or a['holding'] < 0:
         raise ValueError('Invalid account state')
     return fills

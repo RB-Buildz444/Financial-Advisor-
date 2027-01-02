@@ -4,3 +4,12 @@ __pycache__/
 .env
 output/*
 !output/.gitkeep
+private-replay/
+study/train.so
+*.bin.gz
+*.resume.gz
+study/snapshot.json
+*.sha256.json
+*.zip
+raw/
+results/
